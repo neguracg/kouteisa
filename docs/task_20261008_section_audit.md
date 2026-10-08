@@ -20,16 +20,24 @@
 > 規制の対象範囲は がけの法面下端から、がけの高さの2倍以内の範囲。
 > がけ上に建築する建築物の位置が、がけの上端から10m以上離れており…安全上支障がないと認められる場合は、高さの2倍以内であっても「がけ崩れに対して安全」とみなす。がけの上端とは、斜面の傾斜が30度を下回る最初の地点（局所的な緩傾斜部＝30度未満となる部分の高さが5m以下となる地点は除く）。
 
-**B4（業務ルール・腱さん判断待ち・今回は実装しない）**: 帯のシアン側は `reach = 上端(Q) + 2H` で描いている。条例は「**下端**から2H」。現状は過大（安全側）。腱さんの回答が出るまで `generateBand()` の reach 計算は**変えない**。
+**B4（業務ルール・2026-10-08 23:16 腱さん決定「条例通りで」＝消込表#799 A案）**: 帯のシアン側（崖上の敷地）は `reach = 上端(Q) + 2H` で描いていた。条例は崖の上下を問わず「**下端**から2H」。→ **シアン側も下端起点に改める**（単位0として最初に実装）。
 
 ## 1. 着手前5問（kaishu-policy・回答済み）
 1. 同じ知識を持つ場所: 2H方向の符号は `twoHSign()`/`twoHDir()`（断面図・地図・確定・サマリ）と `detectStripSide()` の `intoSign`（帯）の2系統。がけ該当判定は `isCliffPair()`（drawCliff/confirmCliff）と `updateResults()` 内のベタ書き `H>thH && ang>thA` の2箇所。
-2. 同種の既存機能: 帯の片側検出 `detectStripSide()`。共有URL `L`/`L2` の形式は `shareURL()`/`saveBandAuto()`/`buildSharedBand()` の3箇所が同じ配列を読む。
+2. 同種の既存機能（B4: 2Hの起点は `detectStripSide()` の `near` 1箇所。赤は元から下端起点）: 帯の片側検出 `detectStripSide()`。共有URL `L`/`L2` の形式は `shareURL()`/`saveBandAuto()`/`buildSharedBand()` の3箇所が同じ配列を読む。
 3. 引っ越しか: いいえ。
 4. 過去の類似改修: BUGLOG 🔴要対策表「向き・符号を外部基準点で決める」（同型3回）。今回の B1 は **4件目**（twoHSign が「土地は下端側」と暗黙に仮定）。DESIGN.md §4「2H方向の符号」を必読。
 5. 所有モジュール: index.html の「断面図」セクション（`detectCore`〜`drawPicks`〜chart click）と「2H影響帯」セクション（`generateBand`/`showStripSection`/`buildSharedBand`/`saveBandAuto`/`shareURL`）。新規ファイルは `tools/check_section_consistency.py` のみ。
 
 ## 2. やること（作業単位ごとにコミット＋ docs/WORKLOG.md 1行）
+
+### 単位0: B4（帯のシアン側の2H起点を下端へ）
+- `generateBand()` 内 `detectStripSide()`: `const near=(type==='red')?foot:crest;` を **両側とも `foot`**（崖下端）にする。`reach = foot + intoSign*(De,Dn)*2H` の式はそのまま（intoSign は土地の向き）。シアンは崖ヘリ線(base)も下端になる＝リボンが「下端→下端+2H」の正しい形になる（base=上端のままだと 2H < 斜面の水平幅 のとき reach が上端より手前に来てリボンが裏返るため、base も下端に揃える）。
+- 2H が斜面の水平幅より短く reach が土地に届かない断面は、帯が土地の外だけに乗る＝セル集計で影響0になる（正しい挙動）。
+- `drawBand()` のシアン側ツールチップ「崖下側 崖ヘリライン」を「崖上の敷地 崖下端ライン」、「崖下側 2H影響ライン（シアン）」を「崖上の敷地 2H影響ライン（シアン・下端から2H）」に。`drawCellsAndAreas()`・`buildCliffBandCanvas()`・CSV の凡例/注記に「崖上（シアン）は上端から」の記述があれば同様に直す（`grep -n "上端" index.html` で棚卸し）。
+- 条例の別枠「がけ上の建物が上端から10m以上離れ安全上支障なければ2H以内でも安全とみなす」（`p10` 入力・サマリ文言）は**今回は描画しない**（現状の参考表示のまま）。
+- `docs/DESIGN.md` §4「基本の考え方」と「🔴 2H方向の符号」の『崖下(cyan)は上端から土地へ』を『崖下端から土地へ（崖の上下を問わず起点は下端。条例第10条・2026-10-08腱さん決定#799）』に改める。§7「共有URLの注意」に「2026-10-08 B4で帯の形が変わった＝それ以前に発行した共有URL・保存済みの帯（kouteisa_bandauto_*）は古い形のまま」を追記。
+- 単位0の受入: 函南で帯生成→シアン35本の各 `reach` と「崖下端から土地側へ 2H」の理論点の距離 <0.5m、セル集計の「使用可」が修正前（監査時の値）より増えること（修正前後の数値を報告）。平井（赤）の reach は不変（修正前後で全本 <0.01m）。
 
 ### 単位1: B2＋B3（帯の断面を開いたら帯の崖をそのまま表示／自動判定モードの該当判定）
 - `detectStripSide()` の戻り値に `foot`/`crest`（検出に使った sub の sample オブジェクト＝`{dist,elev,lat,lon}`）を足し、`rec.foot/rec.crest`（赤）・`rec.cyan.foot/crest`（シアン）に保存する（両崖モードの分岐も同じ）。
@@ -45,7 +53,7 @@
 - `chartWindow()`: `left=min(lo,d2down,d2up)-6`, `right=max(hi,d2down,d2up)+8`（従来の `sd` 包含は維持）。
 - `drawCliff()`/`confirmCliff()`: 地図に2本（下端→崖下側、下端→崖上側）。`confirmedCliffs` に `endDown/endUp` を持たせ `buildSummary()` は「2H到達点 崖下側 lat/lon ／ 崖上側 lat/lon」を出す。`updateResults()` の文言「崖下端から崖上方向へ水平◯m」を「崖下端から水平◯m（崖上側・崖下側の両方）」に直す。
 - `twoHSign()`/`twoHDir()` は `down` 側の実装として残す（削除しない）。
-- 単位2の受入: 函南で帯の断面を開くと、強調される2H点が帯の `reach` と 3m 以内（`same side` 35/35）。平井の赤1本も同様。
+- 単位2の受入: 函南で帯の断面を開くと、強調される2H点（シアン＝崖上側）が帯の `reach` と **0.5m 以内**（単位0で起点が両方とも下端に揃うため）・`same side` 35/35。平井の赤1本も同様。
 
 ### 単位3: I1＋I2（表示）
 - `drawChart()`: 縦/横の px/m 比 `exag` を計算し、チャート左上に「縦倍率 ×N.N」を常時表示（1.0±0.05 なら「縦横1:1」）。ヘッダーに `<button class="small" id="chartEqBtn" onclick="toggleChartEqualScale()">縦横1:1</button>` を追加し、ON時は Y レンジを `pxY===pxX` になるよう（表示窓の標高中央を中心に）取る。1:1 で描画高さに入り切らない（標高幅が大きい）時は自動スケールに落とし、ボタンにその旨（title）を出す。状態 `chartEqualScale` は `resetSectionState()`・`switchSite()` で**リセットしない**（表示の好みで断面に紐づかない。`chartClickMode` とは扱いを分ける理由をコメントに書く）。
@@ -55,10 +63,10 @@
 - `tools/check_section_consistency.py`（冒頭 `@owns 断面図チャートと2H影響帯の整合性の実機回帰確認`）。ヘッドレスPlaywright（`channel="chrome"`、`python -m http.server` をサブプロセス起動し終了時 kill。参考: `C:\Claude\101_KaihatsuHyoujun\shiken\tools\browser_check.py`、雛形はオーケストレータの `band_vs_chart.py`＝この指示書と同じフォルダに `tools/_audit_band_vs_chart.py` としてコピー済み）。函南で `switchSite('hannan')`→`generateBand()`→各断面 `showStripSection(i)` で (a) picks の foot/crest と帯の foot/crest の距離 <0.1m (b) 強調側の2H点が帯の reach と同じ側 (c) `isCliffPair` true、を全断面で検査。`clearBand(); loadBandAuto()` 後も同じ検査。1件でも落ちたら exit 1 で件数と断面番号を出す。
 - `docs/DESIGN.md` §4「2H方向の符号」段落に B1（4件目・twoHSign は崖下の敷地しか想定していなかった→下端から両側へ描く設計に変更）を追記、「単一断面プレビュー…には触れない」の記述を現状に合わせる。§7 共有URLの `L/L2` が8要素になった（4要素の旧URLも読める）ことを追記。§9 は変更なし（`chartEqualScale` を**リセットしない**理由だけ追記）。
 - `docs/BUGLOG.md`: B1・B2・B3 を各1行（書式は `bug-review` buglog-rules.md）。B1 は冒頭 🔴要対策表の「向き・符号」行を **4回** に更新し、`恒久化:` を書く（正本 `~/.claude/skills/yokoten/references/kokyuka.md` を読んで書式に従う。恒久化の中身＝「2Hは常に下端から**両側**を計算し、どちらを強調するかだけを土地側の情報で決める＝符号を推定しない」）。行末に `ヨコテン:済N件`。
-- 各コミット末尾 `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`。
+- 各コミット末尾 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。
 
 ## 3. 報告に含めるもの
-- `カイシュウ5問:済`、変更分類 **A**（B1/B2/B3＝実装バグ修正。DESIGN.md の追記は現状説明の同期）＋ I1/I2 は **B**（表示仕様の追加）。
+- `カイシュウ5問:済`、変更分類 **A**（B1/B2/B3＝実装バグ修正。DESIGN.md の追記は現状説明の同期）＋ B4 は **B**（業務ルールの解釈変更・DESIGN.md 同コミット更新）＋ I1/I2 は **B**（表示仕様の追加）。
 - ヨコテン表（`ang>thA` の箇所・`L/L2` を読む3箇所・2H点を描く4経路: 断面図SVG/地図プレビュー/確定/サマリ）。
 - 受入条件（単位1〜3）の実測値＝ `tools/check_section_consistency.py` の出力をそのまま。
 - 共有URL互換: 旧4要素URLを `applyShared()` 経路で開いて帯が従来どおり描かれること（スクリプトで `#d=` を組み立てて確認）。
