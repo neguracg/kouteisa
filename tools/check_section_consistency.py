@@ -36,8 +36,10 @@ TOL_REACH_M = 0.5        # 単位0: reach と理論点の距離
 TOL_BASE_FOOT_M = 0.01   # 単位0: base は foot そのもの
 TOL_PICK_M = 0.1         # 単位1: picks と帯の foot/crest の距離（同一サンプルなら 0）
 TOL_H = 1e-6             # 単位1: H差 0
-TOL_RESTORE_POS_M = 0.6  # 復元: 最近傍サンプルへの吸着で許される位置ずれ（間隔0.5m/2 + 座標丸め0.1m）
-TOL_RESTORE_H = 0.5      # 復元: 再サンプリングで DEM が拾い直す標高差の許容（粗い誤吸着の検知用）
+TOL_RESTORE_POS_M = 0.6  # 復元: 最近傍サンプルへの吸着で許される位置ずれ（間隔0.5m/2 + 座標丸め0.1m）。復元の本体検査はこちら
+# 復元: 生成時の H との差の上限。再サンプリングで点がずれると DEM(1m格子)の隣のセルに落ちて標高が段差分(急斜面で最大0.7m/セル)
+# 変わるので、H は生成時と一致しない（函南で最大0.7m・平井シアンで0.6m）。粗い誤吸着(数m)を見つけるための緩い上限で、位置の検査が本体
+TOL_RESTORE_H = 1.5
 TOL_VEC_M = 0.01         # 修正前後の比較: 2Hベクトル／赤の reach の不変性
 
 
@@ -82,7 +84,9 @@ async (site) => {
     const verdict = document.getElementById('verdict');
     const hasTwoHMarker = cliffLayer.getLayers().some(l => (typeof L.CircleMarker!=='undefined') && (l instanceof L.CircleMarker));
     const base = {status: autoDet && autoDet.status, fromBand: !!(autoDet && autoDet.fromBand), cliffMode, nPicks: picks.length,
-                  secProg: prog, verdictClass: verdict.className, verdictHead: verdict.innerText.slice(0,40), hasTwoHMarker};
+                  secProg: prog, verdictClass: verdict.className, verdictHead: verdict.innerText.slice(0,40), hasTwoHMarker,
+                  shortWarnBand: verdict.innerText.indexOf('崖が敷地の内側へさらに続く可能性')>=0,
+                  shortWarnLine: verdict.innerText.indexOf('測線不足の可能性')>=0};
     if(!c) return Object.assign({ok:false}, base);
     const ang = angleOf(c);
     // 2H点（単位2が使う。いまの実装＝twoHSign/twoHDir 経由の点）
@@ -159,6 +163,35 @@ JS_UNIT_TESTS = r"""
   out.line4 = bandLine({base:{lat:1,lon:2}, reach:{lat:3,lon:4}});
   out.parse8 = parseBandLine(out.line8);
   out.parse4 = parseBandLine([1,2,3,4]);
+  // 復元した断面を共有し直す時は URL から読んだ座標(footLL/crestLL)を優先（吸着したサンプルの座標だと受け渡しのたびにずれる）
+  out.linePrecedence = bandLine({base:{lat:1,lon:2}, reach:{lat:3,lon:4}, footLL:{lat:5,lon:6}, crestLL:{lat:7,lon:8},
+                                 foot:{lat:50,lon:60,elev:1}, crest:{lat:70,lon:80,elev:2}});
+  // 座標→最近傍サンプルへの吸着（resolveStripCliffSamples）。点間隔0.5mの合成断面で、近い座標は吸着・遠い座標／逆転は不採用
+  const lonStep = 0.5/(111320*Math.cos(35*Math.PI/180));
+  const samples = [...Array(10).keys()].map(i => ({dist:i*0.5, lat:35, lon:139+i*lonStep, elev:i}));
+  const near = {samples, footLL:{lat:35,lon:139+1*lonStep+0.0000005}, crestLL:{lat:35,lon:139+8*lonStep}};
+  resolveStripCliffSamples(near);
+  out.resolveNear = {foot: near.foot ? near.foot.elev : null, crest: near.crest ? near.crest.elev : null};
+  const far = {samples, footLL:{lat:35.001,lon:139+lonStep}, crestLL:{lat:35,lon:139+8*lonStep}};   // 約111m離れた崖下端
+  resolveStripCliffSamples(far);
+  out.resolveFar = {foot: far.foot ? 1 : 0, crest: far.crest ? 1 : 0};
+  const inv = {samples, footLL:{lat:35,lon:139+8*lonStep}, crestLL:{lat:35,lon:139+1*lonStep}};     // 上端が下端より低い
+  resolveStripCliffSamples(inv);
+  out.resolveInverted = {foot: inv.foot ? 1 : 0, crest: inv.crest ? 1 : 0};
+  const cy = {samples, cyan:{footLL:{lat:35,lon:139+1*lonStep}, crestLL:{lat:35,lon:139+8*lonStep}}};   // シアンは strip.cyan に書き戻す
+  resolveStripCliffSamples(cy);
+  out.resolveCyan = {foot: cy.cyan.foot ? cy.cyan.foot.elev : null, crest: cy.cyan.crest ? cy.cyan.crest.elev : null, stripLevel: cy.foot ? 1 : 0};
+  // B3: 『がけ該当』の判定式 isCliffPair（自動判定＝H>閾値だけ／手動＝Hと平均勾配の両方）
+  const keep = {cm: cliffMode, ad: autoDet};
+  const c = {H:22.8};
+  cliffMode='auto';   autoDet={status:'ok'};    out.pairAutoLowAng = isCliffPair(c, 29.9);
+  autoDet={status:'short'};                     out.pairAutoShort = isCliffPair(c, 29.9);
+  autoDet={status:'none'};                      out.pairAutoNone = isCliffPair(c, 29.9);
+  autoDet=null;                                 out.pairAutoNull = isCliffPair(c, 29.9);
+  autoDet={status:'ok'};                        out.pairAutoSmallH = isCliffPair({H:1.5}, 45);
+  cliffMode='manual'; autoDet={status:'ok'};    out.pairManualLow = isCliffPair(c, 29.9);
+                                                out.pairManualHigh = isCliffPair(c, 30.5);
+  cliffMode = keep.cm; autoDet = keep.ad;
   return out;
 }
 """
@@ -219,16 +252,29 @@ def collect(root, site, port, headless=True):
             #      あわせて崖の座標が線から大きく外れた壊れたURLでも落ちず、従来の自動判定へ戻ること。
             res["urlSynthetic"] = {}
             f6 = lambda x: round(x, 6)
+
+            def perp_offset_deg(strip, meters=100.0):
+                """断面線(startLL→endLL)に直交する向きへ meters ずらす量(緯度経度の度)。線の上に乗らない＝どのサンプルにも吸着できない崖座標を作る
+                （線に沿ってずらすと、断面線を延ばして吸着してしまう＝それは壊れたURLではなく『遠い所に崖があるURL』）"""
+                lat0 = strip["startLL"]["lat"]
+                e = (strip["endLL"]["lon"] - strip["startLL"]["lon"]) * math.cos(math.radians(lat0))
+                n = strip["endLL"]["lat"] - strip["startLL"]["lat"]
+                length = math.hypot(e, n) or 1.0
+                pe, pn = -n / length, e / length
+                return pn * meters / 111320.0, pe * meters / (111320.0 * math.cos(math.radians(lat0)))
+
             for side in ("red", "cyan"):
-                items = [s[side] for s in res["strips"] if s.get(side) and s[side].get("foot") and s[side].get("crest")]
+                items = [(s, s[side]) for s in res["strips"] if s.get(side) and s[side].get("foot") and s[side].get("crest")]
                 if not items: continue
-                def line(sd, dlat=0.0):
+
+                def line(sd, dlat=0.0, dlon=0.0):
                     return [f6(sd["base"]["lat"]), f6(sd["base"]["lon"]), f6(sd["reach"]["lat"]), f6(sd["reach"]["lon"]),
-                            f6(sd["foot"]["lat"] + dlat), f6(sd["foot"]["lon"]), f6(sd["crest"]["lat"] + dlat), f6(sd["crest"]["lon"])]
+                            f6(sd["foot"]["lat"] + dlat), f6(sd["foot"]["lon"] + dlon), f6(sd["crest"]["lat"] + dlat), f6(sd["crest"]["lon"] + dlon)]
                 rep_idx = len(items) // 2          # selectRepresentative() が開く断面（真ん中）
-                exp = items[rep_idx]
-                for label, dlat in (("ok", 0.0), ("tampered", 0.001)):   # 0.001度≒111m外れた崖座標
-                    lines = [line(sd, dlat if i == rep_idx else 0.0) for i, sd in enumerate(items)]
+                exp = items[rep_idx][1]
+                for label in ("ok", "tampered"):
+                    dlat, dlon = perp_offset_deg(items[rep_idx][0]) if label == "tampered" else (0.0, 0.0)
+                    lines = [line(sd, dlat, dlon) if i == rep_idx else line(sd) for i, (_, sd) in enumerate(items)]
                     r = open_shared(lines if side == "red" else [], lines if side == "cyan" else None)
                     r.update({"n": len(items), "repIndex": rep_idx,
                               "expected": {"foot": exp["foot"], "crest": exp["crest"], "H": exp["crest"]["elev"] - exp["foot"]["elev"]}})
@@ -406,6 +452,10 @@ def check_b2_b3(rep, label, rows, orig_by_pos=None):
     rep.check("isCliffPair() が true（がけ該当）", len(rs), [r["key"] for r in rs if not r["chart"]["isCliff"]])
     rep.check("readout が『該当の可能性』(verdict danger)", len(rs), [r["key"] for r in rs if "danger" not in r["chart"]["verdictClass"]])
     rep.check("地図に2H到達点マーカーが出る", len(rs), [r["key"] for r in rs if not r["chart"]["hasTwoHMarker"]])
+    # 帯の検出が『崖の最高部が点列の端に達した(short)』の断面は、測線不足ではなく『崖が敷地の内側へさらに続く可能性』を出す
+    nshort = sum(1 for r in rs if r["chart"]["status"] == "short")
+    badw = [r["key"] for r in rs if (r["chart"]["status"] == "short") != r["chart"]["shortWarnBand"] or r["chart"]["shortWarnLine"]]
+    rep.check("short の断面だけに『崖が敷地の内側へさらに続く可能性』の警告が出る（『測線不足』は出ない）", len(rs), badw, f"short={nshort}本")
     if orig_by_pos is not None:
         # 復元: 最初に生成した時の foot/crest（座標の丸め＋最近傍サンプルへの吸着で多少ずれる）と比べる
         pf, pc, ph = [], [], []
@@ -497,8 +547,37 @@ def check_unit_tests(rep, d):
         ("bandLine: 崖なしは4要素", u["line4"] == [1, 2, 3, 4]),
         ("parseBandLine: 8要素→footLL/crestLL", u["parse8"].get("footLL") == ll(5.123457, 6.123457) and u["parse8"].get("crestLL") == ll(7.123457, 8.123457)),
         ("parseBandLine: 4要素→base/reachのみ", u["parse4"].get("base") == ll(1, 2) and u["parse4"].get("reach") == ll(3, 4) and not u["parse4"].get("footLL")),
+        ("bandLine: URLから読んだ座標(footLL/crestLL)を吸着サンプルより優先", u["linePrecedence"] == [1, 2, 3, 4, 5, 6, 7, 8]),
+        ("吸着: 近い座標は最近傍サンプルへ（崖下端elev1・崖上端elev8）", u["resolveNear"] == {"foot": 1, "crest": 8}),
+        ("吸着: 約111m離れた座標は不採用（foot/crestとも書かない＝従来の自動判定へ）", u["resolveFar"] == {"foot": 0, "crest": 0}),
+        ("吸着: 上端が下端より低い座標は不採用", u["resolveInverted"] == {"foot": 0, "crest": 0}),
+        ("吸着: シアンは strip.cyan に書き戻す", u["resolveCyan"] == {"foot": 1, "crest": 8, "stripLevel": 0}),
+        ("isCliffPair: 自動判定は H だけで該当（H22.8m・平均勾配29.9°でも該当）", u["pairAutoLowAng"] is True and u["pairAutoShort"] is True),
+        ("isCliffPair: 自動判定でも H が閾値以下なら非該当", u["pairAutoSmallH"] is False),
+        ("isCliffPair: 判定結果なし(status none／autoDetなし)は従来式(H かつ 勾配)", u["pairAutoNone"] is False and u["pairAutoNull"] is False),
+        ("isCliffPair: 手動指定は H かつ 平均勾配>30°（29.9°は非該当・30.5°は該当）", u["pairManualLow"] is False and u["pairManualHigh"] is True),
     ]
     rep.check("純関数の自己テスト", len(cases), [name for name, ok in cases if not ok])
+
+
+def check_static_single_owner(rep, root):
+    """B3の恒久化（漏れ検出）：『がけ該当』の判定式（H>しきい値 かつ 平均勾配>しきい値）を isCliffPair() 以外に書き写していないこと。
+    index.html を静的に走査し、該当式の形（H>thH && ang>thA）が出てくる関数を全数列挙して、許可した部品だけであることを確かめる。
+    （confidence() は信頼度ランクの算定で該当判定ではない＝平均勾配が30°付近なら『基準付近』になるのが正）"""
+    import re
+    rep.say("== 静的検査: 『がけ該当』の判定式が isCliffPair() に1本化されている ==")
+    path = os.path.join(root, "index.html")
+    allowed = {"isCliffPair", "confidence"}
+    pat = re.compile(r"H\s*>\s*thH\s*&&\s*ang\s*>\s*thA")
+    func = None
+    hits = []
+    for no, line in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+        m = re.match(r"(?:async\s+)?function\s+(\w+)\s*\(", line)
+        if m: func = m.group(1)
+        if pat.search(line): hits.append((no, func))
+    bad = [f"{func or '(関数外)'}:{no}行" for no, func in hits if func not in allowed]
+    rep.check("該当式(H>thH && ang>thA)を持つ関数が isCliffPair / confidence だけ", max(1, len(hits)), bad,
+              f"検出 {[(f, n) for n, f in hits]}")
 
 
 def run_checks(d, baseline, rep, units):
@@ -587,6 +666,8 @@ def main():
                 rep.say(f"  console/dialog: {d.get('console')} {d.get('dialogs')}")
             run_checks(d, base, rep, units)
             rep.say()
+        if "1" in units:
+            check_static_single_owner(rep, args.root)
     finally:
         if srv: srv.kill()
     if rep.fails:
