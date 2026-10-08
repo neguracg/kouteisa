@@ -1759,8 +1759,9 @@ function exportCliffBandCSV(){
 #     以内は要対策範囲です。地理的に離れた検出（例: 敷地の別の場所で単独検出された崖）は同じ
 #     輪郭に繋げず、_1,_2,...の連番で別系列に分かれます。崖上側の崖を検出できていない場合は
 #     出力されません。
-#   cliff2h_cyan_1, cliff2h_cyan_2,... = 崖下（がけの上端から敷地側）の2H影響帯の輪郭。同上
-#     （要対策範囲・連番の考え方も同じ）。崖下側の崖を検出できていない場合は出力されません。
+#   cliff2h_cyan_1, cliff2h_cyan_2,... = 崖下（敷地が崖の上にある側。がけの下端から敷地側）の2H影響帯の輪郭。
+#     同上（要対策範囲・連番の考え方も同じ。2H範囲の起点は崖の上下を問わず崖の下端）。
+#     崖下側の崖を検出できていない場合は出力されません。
 # 2列目 seq: 同じdataset内での点の順番（0始まり）。
 # 3列目 x, 4列目 y: 上記座標系での位置（メートル）。
 #
@@ -2434,8 +2435,12 @@ async function generateBand(){
   deTerrainPolys().forEach(d=>d.latlngs.forEach(p=>sEN.push(toEN(p))));
   const aArr=sEN.map(p=>p.e*De+p.n*Dn), bArr=sEN.map(p=>p.e*Fe+p.n*Fn);
   const aMin=Math.min(...aArr),aMax=Math.max(...aArr),bMin=Math.min(...bArr),bMax=Math.max(...bArr);
-  // sub-strip から崖を1つ検出し「敷地縁の崖ヘリ点→敷地内へ2H」を返す。intoSign=+1:上側sub(敷地内=+a方向)/-1:下側sub
+  // sub-strip から崖を1つ検出し「崖下端→敷地内へ2H」を返す。intoSign=+1:上側sub(敷地内=+a方向)/-1:下側sub
   // （2026-08-21：両崖モード専用だったものを、単崖モードの片側ずつ検出（下記）でも使うため共通化。ロジックは無変更）
+  // 2026-10-08（B4・腱さん決定 消込表#799）：2Hの起点は崖の上下を問わず常に崖下端（静岡県条例第10条
+  // 「がけの下端からの水平距離ががけの高さの2倍以内」）。以前は敷地が崖の上にある側（シアン）だけ上端から測っていた。
+  // 返す foot/crest は検出に使ったsubのサンプルそのもの（崖下端／H算定の最高部）。断面を開いた時にチャートが
+  // 帯と同じ崖を見せるために持たせる（showStripSection()・B2）。
   const detectStripSide=(sub,intoSign)=>{
     if(sub.length<5) return null;
     const det=detectCore(sub);
@@ -2445,11 +2450,16 @@ async function generateBand(){
     const outer=intoSign>0?sub[0]:sub[sub.length-1];        // 敷地から遠い端
     const edge =intoSign>0?sub[sub.length-1]:sub[0];         // 敷地縁側の端
     const type=(outer.elev>edge.elev)?'red':'cyan';          // 外側が高い→崖上(赤)/低い→崖下(シアン)
-    const near=(type==='red')?foot:crest;                    // 敷地縁側の崖ヘリ点（崖上=足元/崖下=ヘリ）
     const twoH=mul*H;
-    const nearEN=toEN(near);
-    const reach=toLL(nearEN.e+intoSign*De*twoH, nearEN.n+intoSign*Dn*twoH); // 敷地内へ2H
-    return {type, base:{lat:near.lat,lon:near.lon}, reach, twoH, H};
+    const footEN=toEN(foot);
+    const reach=toLL(footEN.e+intoSign*De*twoH, footEN.n+intoSign*Dn*twoH); // 崖下端から敷地内へ2H
+    return {type, base:{lat:foot.lat,lon:foot.lon}, reach, twoH, H, foot, crest, detStatus:det.status};
+  };
+  // detectStripSide()の結果を断面recの赤(rec.base...)／シアン(rec.cyan)へ書く。両崖モードと単崖モードで共通。
+  // detStatus＝detectCore()の判定結果('ok'|'short')。'short'＝崖の最高部が点列の端に達している（測線不足の警告用）
+  const putStripSide=(rec,r)=>{ if(!r) return;
+    if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; rec.foot=r.foot; rec.crest=r.crest; rec.detStatus=r.detStatus; }
+    else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H,foot:r.foot,crest:r.crest,detStatus:r.detStatus}; }
   };
   /* ===== 両崖（崖上＋崖下）モード：敷地の両側で崖を検出し2本の2H帯を重ねる ===== */
   if(SITE.twoSided){
@@ -2471,10 +2481,7 @@ async function generateBand(){
         const rec={samples,startLL,endLL};
         const upSub=samples.filter(s=>(aStart+s.dist)<=aMin);  // 敷地の外側〜縁（一方）
         const dnSub=samples.filter(s=>(aStart+s.dist)>=aMax);  // 敷地の縁〜外側（他方）
-        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>{ if(!r) return;
-          if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; }
-          else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H}; }
-        });
+        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>putStripSide(rec,r));
         if(!rec.base && !rec.cyan) rec.none=true;
         BAND_STRIPS.push(rec);
       }
@@ -2565,10 +2572,7 @@ async function generateBand(){
         const dnFull=samples.filter(s=>(aStart+s.dist)>=lint[1]-OVERLAP);   // 下側: 縁〜外（縁側が先頭）
         const upSub=trimAtValley(upFull,false);   // 谷底〜縁側だけ残す（谷の向こうの丘を捨てる）
         const dnSub=trimAtValley(dnFull,true);    // 縁側〜谷底だけ残す（川の対岸を捨てる）
-        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>{ if(!r) return;
-          if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; }
-          else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H}; }
-        });
+        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>putStripSide(rec,r));
       }
       if(!rec.base && !rec.cyan) rec.none=true;
       BAND_STRIPS.push(rec);
@@ -2675,8 +2679,9 @@ function drawBand(){
     const baseLine=run.map(x=>[x.base.lat,x.base.lon]);
     const reachLine=run.map(x=>[x.reach.lat,x.reach.lon]);
     L.polygon(baseLine.concat(reachLine.slice().reverse()),{stroke:false,fillColor:'#00b3ff',fillOpacity:.14,interactive:false}).addTo(bandLayer);
-    L.polyline(baseLine,{color:'#8fd6ff',weight:2,interactive:false}).addTo(bandLayer).bindTooltip('崖下側 崖ヘリライン',{sticky:true});
-    L.polyline(reachLine,{color:'#00b3ff',weight:4,interactive:false}).addTo(bandLayer).bindTooltip('崖下側 2H影響ライン（シアン）',{sticky:true});
+    // シアン＝敷地が崖の上にある側。2026-10-08（B4）から起点は崖下端（崖の外側）で、崖の上の敷地へ向かって2H
+    L.polyline(baseLine,{color:'#8fd6ff',weight:2,interactive:false}).addTo(bandLayer).bindTooltip('崖上の敷地 崖下端ライン',{sticky:true});
+    L.polyline(reachLine,{color:'#00b3ff',weight:4,interactive:false}).addTo(bandLayer).bindTooltip('崖上の敷地 2H影響ライン（シアン・下端から2H）',{sticky:true});
   });
 }
 function addSel(p,txt,color){
