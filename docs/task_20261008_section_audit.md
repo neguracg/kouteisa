@@ -69,6 +69,8 @@
 - `tools/check_section_consistency.py` は単位0のコミットで作成済み。`--units 0,1` が単位0・1の検査（既定）。単位2以降は `run_checks()` 末尾のコメントの位置に `check_b1_two_h_side(rep, d)` を足す（dump には `fresh[].chart.end2H` / `d2` と帯の `reach` を既に入れてある）。単位3の検査は `--units 3` で足すとよい。ブラウザを使わず保存済み dump を再検査する `--from-dump-dir` もある。
 - DESIGN.md §4「帯の断面を開いた時のチャート（B2/B3）」と §7「`L`/`L2` が8要素」は**単位1のコミットで記載済み**。単位4で重ねて書かない（B1 の段落・「単一断面プレビュー…には触れない」の現状合わせ・§9 の `chartEqualScale` だけ残る）。
 - BUGLOG の **B2・B3 の行は単位1のコミットで記帳済み**（コミット関所が `ヨコテン:`/`グローバル:` を要求するため）。残りは B1 の行と 🔴要対策表「向き・符号」行の4回更新・`恒久化:`。
+- **`tools/check_section_consistency.py` は約770行（単位1時点）**。1,000行で file-size-guard が遮断するので、単位2・3の検査を足す前に、ブラウザ側の JS プローブ（`JS_COLLECT`/`JS_SHARED_STATE`/`JS_UNIT_TESTS`/`JS_UI_FLOWS`）を `tools/check_section_consistency_probes.js` などへ切り出すこと（`page.evaluate` に読み込んだ文字列を渡すだけ）。
+- 検査の流儀: 検査は dump（`--dump-dir`）→ Python 側で判定、の2段。判定だけ直すなら `--from-dump-dir` でブラウザ無しに再検査できる。修正前との比較（`--baseline-dir`）は、修正前のコードを `git archive <旧SHA>` で別フォルダへ展開して `--root` に渡し `--dump-dir` で作る（スクリプトは新しい方を使う）。
 
 ## 3. 報告に含めるもの
 - `カイシュウ5問:済`、変更分類 **A**（B1/B2/B3＝実装バグ修正。DESIGN.md の追記は現状説明の同期）＋ B4 は **B**（業務ルールの解釈変更・DESIGN.md 同コミット更新）＋ I1/I2 は **B**（表示仕様の追加）。

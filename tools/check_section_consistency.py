@@ -197,6 +197,47 @@ JS_UNIT_TESTS = r"""
 """
 
 
+# 帯の断面を開いた状態での操作（共有URLで開いたページ上で実行）。「自動判定に戻す」＝resetToAuto()・判定パラメータの変更・断面の連続切替
+JS_UI_FLOWS = r"""
+async () => {
+  const sleep = ms => new Promise(r=>setTimeout(r,ms));
+  const t0 = performance.now();
+  while(performance.now()-t0 < 60000){
+    if(BAND_STRIPS.length>0 && curStrip>=0 && SAMPLES.length>2 && document.getElementById('secProg').textContent.indexOf('断面 #')>=0) break;
+    await sleep(300);
+  }
+  await sleep(800);
+  const st = () => { const c=getCliff();
+    return {curStrip, fromBand: !!(autoDet&&autoDet.fromBand), cliffMode, nPicks: picks.length,
+            foot: c?{elev:c.bottom.elev, dist:c.bottom.dist}:null, crest: c?{elev:c.top.elev, dist:c.top.dist}:null, H: c?c.H:null,
+            samplesIsStrip: curStrip>=0 && !!BAND_STRIPS[curStrip] && BAND_STRIPS[curStrip].samples===SAMPLES,
+            secProg: document.getElementById('secProg').textContent}; };
+  const setParam = (id, v) => { const el=document.getElementById(id); el.value=v; el.dispatchEvent(new Event('input')); };
+  const out = {initial: st()};
+  if(typeof resetToAuto!=='function') return out;
+  const mk = i => ({dist:SAMPLES[i].dist, elev:SAMPLES[i].elev, lat:SAMPLES[i].lat, lon:SAMPLES[i].lon});
+  picks = [mk(10), mk(60)]; cliffMode = 'manual'; drawPicks(); updateReadout(); drawCliff(); recompute();   // 人が手動で2点を選んだ状態
+  out.manual = st();
+  resetToAuto(); out.afterReset = st();
+  const keepWin = document.getElementById('pWin').value, keepAng = document.getElementById('pAng').value;
+  setParam('pWin','4'); out.afterWin = st();
+  setParam('pAng','25'); out.afterAng = st();
+  setParam('pWin',keepWin); setParam('pAng',keepAng);
+  if(BAND_STRIPS.length>=6){   // 取得待ちが重なる連続切替（←→キーの連打相当）。最後に選んだ断面だけを描くこと
+    await Promise.all([showStripSection(3), showStripSection(4), showStripSection(5)]); await sleep(1500);
+    out.rapid1 = st();
+    const sc = stripCliff(BAND_STRIPS[5]);
+    out.rapid1Exp = sc ? {foot:{elev:sc.foot.elev, dist:sc.foot.dist}, crest:{elev:sc.crest.elev, dist:sc.crest.dist}} : null;
+  }
+  if(BAND_STRIPS.length>=21){
+    await Promise.all([showStripSection(20), showStripSection(2)]); await sleep(1500);
+    out.rapid2 = st();
+  }
+  return out;
+}
+"""
+
+
 def collect(root, site, port, headless=True):
     """ブラウザで1物件分を計測して dict を返す。"""
     from playwright.sync_api import sync_playwright
@@ -220,20 +261,23 @@ def collect(root, site, port, headless=True):
             res["dialogs"] = dialogs[:10]
             res["unitTests"] = page.evaluate(JS_UNIT_TESTS)
 
-            def open_shared(L, L2):
-                """L/L2 を焼き込んだ共有URL(#d=)を新しいページで開き、代表断面が出るまで待って状態を返す。"""
+            def shared_url(L, L2):
                 st = {"site": site,
                       "s": [res["siteAdj"]["lat"], res["siteAdj"]["lon"], res["siteAdj"]["rot"], res["siteAdj"]["scale"]],
                       "p": [res["params"][k] for k in ("pH", "pAng", "pMul", "pWin", "pExcl", "p10", "pStep")],
                       "L": L, "g": 1}
                 if L2: st["L2"] = L2
+                return base_url + "#d=" + quote(json.dumps(st, separators=(",", ":")))
+
+            def open_shared(L, L2, script=JS_SHARED_STATE):
+                """L/L2 を焼き込んだ共有URL(#d=)を新しいページで開き、代表断面が出るまで待って script の結果を返す。"""
                 pg = ctx.new_page()
                 pg.on("dialog", lambda d: d.accept())
                 errs = []
                 pg.on("pageerror", lambda e: errs.append(str(e)))
                 try:
-                    pg.goto(base_url + "#d=" + quote(json.dumps(st, separators=(",", ":"))), wait_until="load")
-                    r = pg.evaluate(JS_SHARED_STATE)
+                    pg.goto(shared_url(L, L2), wait_until="load")
+                    r = pg.evaluate(script)
                 finally:
                     pg.close()
                 r["pageerrors"] = errs[:5]
@@ -246,6 +290,13 @@ def collect(root, site, port, headless=True):
                 for label, four in (("old4", True), ("new8", False)):
                     cut = (lambda arr: [a[:4] for a in arr]) if four else (lambda arr: arr)
                     res["urlCompat"][label] = open_shared(cut(saved.get("L") or []), cut(saved.get("L2") or []) or None)
+
+            # ---- 帯の断面を開いた状態での操作：新8要素のURL（帯の崖を表示）と旧4要素のURL（従来の自動判定）の両方 ----
+            res["uiFlows"] = {}
+            if saved and (saved.get("L") or saved.get("L2")):
+                L_, L2_ = saved.get("L") or [], saved.get("L2") or None
+                res["uiFlows"]["new8"] = open_shared(L_, L2_, JS_UI_FLOWS)
+                res["uiFlows"]["old4"] = open_shared([a[:4] for a in L_], [a[:4] for a in L2_] if L2_ else None, JS_UI_FLOWS)
 
             # ---- 共有URL互換②：生成直後の foot/crest から8要素を『検査側で』組み立てて開く（保存対象外の単独検出＝赤も含む）。
             #      アプリの書式（bandLine）に頼らず検査側で書式を持つ＝書式の取り違えを検出できる。
@@ -528,6 +579,39 @@ def check_url_synthetic(rep, d):
             rep.check(f"{side}: 崖座標が線から外れたURLでも落ちず従来の自動判定に戻る", 1, bad)
 
 
+def check_ui_flows(rep, d):
+    """帯の断面を開いた状態での操作が、帯の崖のまま／従来どおりに動くこと（resetToAuto・判定パラメータ変更・断面の連続切替）。"""
+    rep.say("== 帯の断面を開いた状態での操作（自動判定に戻す・判定パラメータ変更・断面の連続切替） ==")
+    uf = d.get("uiFlows") or {}
+    n8, o4 = uf.get("new8"), uf.get("old4")
+    if not n8 or "afterReset" not in n8:
+        rep.say("  保存データが無い／関数が無い(単位1より前のコード)ため対象外"); return
+    same = lambda a, b: a["foot"] == b["foot"] and a["crest"] == b["crest"] and a["H"] == b["H"]
+    i0 = n8["initial"]
+    cases = [
+        ("新8要素のURL: 代表断面が帯の崖(fromBand)で開く", i0["fromBand"] and i0["nPicks"] == 2),
+        ("手動指定へ切り替えると cliffMode=manual", n8["manual"]["cliffMode"] == "manual"),
+        ("resetToAuto(): 帯の判定へ戻る(foot/crest/H が開いた時と同じ)", n8["afterReset"]["cliffMode"] == "auto" and n8["afterReset"]["fromBand"] and same(n8["afterReset"], i0)),
+        ("判定窓(pWin)を変えても帯の崖のまま(foot/crest/H不変)", n8["afterWin"]["fromBand"] and same(n8["afterWin"], i0)),
+        ("勾配しきい値(pAng)を変えても帯の崖のまま", n8["afterAng"]["fromBand"] and same(n8["afterAng"], i0)),
+    ]
+    if "rapid1" in n8:
+        r, e = n8["rapid1"], n8.get("rapid1Exp")
+        cases.append(("連続切替(#4→#5→#6): 最後に選んだ#6だけが描かれ SAMPLES と一致・picks が#6の foot/crest",
+                      r["curStrip"] == 5 and r["samplesIsStrip"] and r["fromBand"] and "#6" in r["secProg"] and e is not None and r["foot"] == e["foot"] and r["crest"] == e["crest"]))
+    if "rapid2" in n8:
+        r = n8["rapid2"]
+        cases.append(("連続切替(#21→#3): 最後に選んだ#3だけが描かれ SAMPLES と一致", r["curStrip"] == 2 and r["samplesIsStrip"] and r["fromBand"] and "#3" in r["secProg"]))
+    if o4:
+        cases += [
+            ("旧4要素のURL: 代表断面は従来の自動判定(fromBandでない)で崖が出る", (not o4["initial"]["fromBand"]) and o4["initial"]["nPicks"] == 2),
+            ("旧4要素のURL: resetToAuto() は従来の自動判定に戻る(H不変)", (not o4["afterReset"]["fromBand"]) and o4["afterReset"]["nPicks"] == 2 and o4["afterReset"]["H"] == o4["initial"]["H"]),
+        ]
+    errs = (n8.get("pageerrors") or []) + ((o4 or {}).get("pageerrors") or [])
+    cases.append(("操作中に pageerror が出ない", not errs))
+    rep.check("帯の断面を開いた状態での操作", len(cases), [name for name, ok in cases if not ok])
+
+
 def check_unit_tests(rep, d):
     """単位1で足した純関数（stripCliff / bandLine / parseBandLine）の自己テスト。"""
     rep.say("== 単位1: 純関数の自己テスト ==")
@@ -622,6 +706,7 @@ def run_checks(d, baseline, rep, units):
         rep.say("  ※ 帯が保存されなかった(検出2本未満)ので復元経路の検査は対象外")
     check_url_compat(rep, d)
     check_url_synthetic(rep, d)
+    check_ui_flows(rep, d)
     check_unit_tests(rep, d)
     # 単位2（B1）: 後続の作業単位でここに check_b1_two_h_side(rep, d) を足す
     #   fresh[].chart.end2H / d2 と strips[].cyan.reach|red.reach を比べて『強調側の2H点が帯の reach と同じ側・0.5m以内』を見る
