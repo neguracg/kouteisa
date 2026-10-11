@@ -86,6 +86,9 @@
   .sec-readout .pb{color:var(--accent);font-weight:700}
   #chart{flex:1;width:100%;min-height:0;user-select:none;cursor:crosshair}
   #chart text{fill:var(--muted);font-size:11px}
+  #chart text.exag{font-weight:700;fill:var(--txt)}   /* 左上の縦倍率表示（I1）。縦横1:1なら緑・1:1にできず自動のままなら黄 */
+  #chart text.exag.one{fill:var(--ok)}
+  #chart text.exag.fb{fill:var(--warn)}
   /* 折り畳みカード */
   details.card{padding:0}
   summary.dsum{cursor:pointer;padding:12px;font:600 13px/1.3 sans-serif;color:var(--accent);letter-spacing:.02em;list-style:none}
@@ -157,7 +160,7 @@
     <div id="map"></div>
     <div id="section" class="section hidden">
       <div class="sec-head">
-        <b>断面図</b><span class="muted">始点(上側)→終点(下側)</span>
+        <b>断面図</b><span class="muted">始点→終点（左→右）</span>
         <span id="secProg" class="muted"></span>
         <button class="small primary edit-only" id="chartModeBtnPoint" onclick="setChartClickMode('point')">📍 ポイント指定</button>
         <button class="small edit-only" id="chartModeBtnAngle" onclick="setChartClickMode('angle')">📐 2点間の角度を測定</button>
@@ -165,6 +168,7 @@
         <button class="small edit-only" onclick="resetToAuto()">自動判定に戻す</button>
         <button class="small edit-only" onclick="clearPick()">選択クリア</button>
         <button class="small" id="chartFullBtn" onclick="toggleChartFullView()">全区間を表示</button>
+        <button class="small" id="chartEqBtn" onclick="toggleChartEqualScale()" aria-pressed="false" title="縦と横の倍率を1:1にして表示します（崖の傾斜が見たままの角度になります）">縦横1:1</button>
         <button class="small primary edit-only" onclick="confirmCliff()">この崖線を地図に確定（追加）</button>
         <span id="confCount" class="muted edit-only">確定 0 本</span>
         <button class="small edit-only" onclick="clearConfirmed()">確定線を消去</button>
@@ -4829,6 +4833,59 @@ function updateChartFullBtn(hasMoreBeyond){
   btn.textContent = chartFullView ? '自動フォーカスに戻す' : '全区間を表示';
   btn.classList.toggle('primary', hasMoreBeyond && !chartFullView);   // 窓の外にまだ続きがある時だけ強調
 }
+/* ====== 縦倍率の表示・縦横1:1・横軸ラベル（2026-10-11・I1/I2） ======
+   以前は縦（標高）の表示幅を断面ごとに自動で決めていたので、同じ傾斜でも断面ごとに違う角度に見えた（函南は縦倍率×0.5〜0.7＝30°が画面上17〜23°、
+   平井は×2.2＝52°前後）。白破線の『30°基準線』も画面上は30°に見えない。→ ①チャート左上に縦倍率を常時出す ②ヘッダーの『縦横1:1』で縦と横の
+   1mあたりのpxを揃えられる ③30°基準線の注記に『画面上の角度は縦倍率のぶん違って見える』を添える（drawPicks）。
+   ★chartEqualScale は resetSectionState()・switchSite() でリセットしない（意図的。DESIGN.md §9）。これは『この断面の状態』ではなく『この人の見方の好み』で、
+   断面（SAMPLES・picks・帯）にも物件にも紐づかない。chartClickMode（クリックの意味＝断面の操作状態なので仕切り直しで既定へ戻す）や
+   chartFullView（窓の自動フォーカス＝断面ごとに見せ直す）と違い、断面や物件を切り替えるたびに戻すと、帯の断面を ←→ で見比べる間ずっと押し直す羽目になる。 */
+let chartEqualScale=false;
+function toggleChartEqualScale(){ chartEqualScale=!chartEqualScale; drawChart(); }
+const EQ_MIN_FRAC=0.3;   // 1:1 のために横を縮めてよい下限（自動スケールの横倍率に対する割合）。これより縮むなら1:1にせず自動スケールのまま。1.0 にすると横は縮めない（縦の表示幅だけで1:1にできない断面は自動スケール）
+// 縦横1:1にする配置を求める純関数。描画枠 plotW×plotH(px) に、横 span(m) × 縦 ymin〜ymax(m) の箱を、縦横同じ倍率で入れる。
+//  戻り {ok, ymin, ymax, used}: used＝横に使う幅(px。描画枠の中央に寄せる)／ok=false＝横を縮めすぎて読めなくなるので1:1にしない（自動スケールのまま）。
+//  縦が余る断面（縦倍率≧1。平井）は縦の表示幅を広げ、縦が足りない断面（縦倍率<1。函南は35/35断面）は横を縮める＝どちらでも縦横が同じ倍率になる。
+//  縦の表示幅だけを動かす案は、函南のように縦倍率<1の断面では『描画高さに入らない』ので常に空振りする（実測 0/35）。
+function equalScaleFit(plotW,plotH,span,ymin,ymax){
+  const pxX=plotW/span, s=Math.min(pxX, plotH/(ymax-ymin));   // 箱が収まる最大の等倍率(px/m)
+  if(!(s>0) || s<pxX*EQ_MIN_FRAC) return {ok:false, ymin, ymax, used:plotW};
+  const mid=(ymin+ymax)/2, half=plotH/s/2;
+  return {ok:true, ymin:mid-half, ymax:mid+half, used:span*s};
+}
+const EXAG_ONE=0.05;   // 縦倍率が 1±0.05 なら『縦横1:1』と言う
+function exagIsOne(exag){ return Math.abs(exag-1)<=EXAG_ONE+1e-9; }   // 1e-9＝0.95・1.05 ちょうどの浮動小数点誤差を吸収（境界は含む）
+function exagText(exag,state){
+  return exagIsOne(exag) ? '縦横1:1' : `縦倍率 ×${exag.toFixed(1)}`+(state==='fallback'?'（1:1にできず自動）':'');
+}
+function updateChartEqBtn(state,exag){
+  const btn=document.getElementById('chartEqBtn'); if(!btn) return;
+  btn.classList.toggle('primary', chartEqualScale);
+  btn.setAttribute('aria-pressed', chartEqualScale?'true':'false');
+  btn.title = state==='fallback' ? `1:1にすると横が縮みすぎて読めない断面のため、自動スケールで表示しています（縦倍率 ×${exag.toFixed(1)}）。もう一度押すと解除`
+            : state==='on' ? '縦横1:1で表示中（崖の傾斜が見たままの角度）。もう一度押すと自動スケールへ戻ります'
+            : '縦と横の倍率を1:1にして表示します（崖の傾斜が見たままの角度になります）';
+}
+// 横軸ラベルの『左=高い側／右=低い側』。表示窓の両端（描いた線の両端）の標高から決める（I2）。以前は『左=崖上側 / 右=崖下側』の固定文字列で、
+// 線の向き（始点→終点）を『上→下』と仮定していた。測線は上→下に引くが、帯の復元断面などは低い側から始まることがあり、その時は左右が逆に表示されていた。
+// 向きを仮定せず、実際に描いた線の両端で決める。崖の上端・下端（picks の2点）の側が高い側と一致する時だけ（崖上）（崖下）を添える（食い違う時は言わない）。
+const SIDE_EQ_M=0.5;   // 両端の標高差がこれ未満なら『高い側／低い側』と言わない（DEMの0.1m刻み・ノイズの範囲）
+function chartSideLabel(e0,e1,crestSide){
+  if(Math.abs(e0-e1)<SIDE_EQ_M) return '左右の端はほぼ同じ標高';
+  const highLeft=e0>e1, agree=crestSide!=null && (crestSide==='left')===highLeft;
+  const hi='高い側'+(agree?'(崖上)':''), lo='低い側'+(agree?'(崖下)':'');
+  return highLeft ? `左=${hi} / 右=${lo}` : `左=${lo} / 右=${hi}`;
+}
+// 横軸の題。drawChart（線の両端＝窓が変わる時）と drawPicks（崖の2点が変わる時＝手動クリックでも）から更新する。
+// 崖が2点とも決まっていれば、崖上側が左右どちらかも渡す（高い側と一致する時だけ（崖上）（崖下）を添える）
+function axisXTitle(){
+  let crestSide=null;
+  if(picks.length===2 && picks[0].elev!==picks[1].elev){
+    const lowP=picks[0].elev<picks[1].elev?picks[0]:picks[1], highP=lowP===picks[0]?picks[1]:picks[0];
+    if(highP.dist!==lowP.dist) crestSide=highP.dist>lowP.dist?'right':'left';
+  }
+  return '水平距離 (m)  '+chartSideLabel(SCAL.e0,SCAL.e1,crestSide);
+}
 function drawChart(){
   const svg=document.getElementById('chart');
   while(svg.firstChild) svg.removeChild(svg.lastChild);
@@ -4836,7 +4893,8 @@ function drawChart(){
   const rect=svg.getBoundingClientRect();
   const W=Math.max(320,Math.round(rect.width))||1000, H=Math.max(180,Math.round(rect.height))||300;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
-  const ml=58,mr=18,mt=14,mb=30;
+  const ML0=58,MR0=18,mt=14,mb=30;
+  let ml=ML0, mr=MR0;   // 縦横1:1で横を縮めた時は、その分だけ内側へ寄る（描画枠を中央に置く）。下で確定
   // 表示ウィンドウ：崖（下端・上端）周辺に絞る（遠い平地は描かない）。「全区間を表示」中は測線の全長。
   const dAll=SAMPLES.map(p=>p.dist); let xLo=Math.min(...dAll), xHi=Math.max(...dAll);
   const fullLo=xLo, fullHi=xHi, fullEndElev=SAMPLES[SAMPLES.length-1].elev;
@@ -4849,9 +4907,15 @@ function drawChart(){
   const ys=view.map(p=>p.elev);
   let ymin=Math.min(...ys),ymax=Math.max(...ys);
   const pad=Math.max(0.5,(ymax-ymin)*0.12); ymin-=pad; ymax+=pad;
+  // 縦横1:1（I1）。ON でも横を縮めすぎる断面は自動スケールのまま（eqState='fallback'）。
+  const eqFit=chartEqualScale?equalScaleFit(W-ML0-MR0,H-mt-mb,span,ymin,ymax):null;
+  const eqState=!eqFit?'off':(eqFit.ok?'on':'fallback');
+  if(eqFit&&eqFit.ok){ ymin=eqFit.ymin; ymax=eqFit.ymax; ml=ML0+(W-ML0-MR0-eqFit.used)/2; mr=MR0+(W-ML0-MR0-eqFit.used)/2; }
   const X=d=>ml+(d-xLo)/span*(W-ml-mr);
   const Y=e=>H-mb-(e-ymin)/(ymax-ymin)*(H-mt-mb);
-  SCAL={W,H,ml,mr,mt,mb,xLo,xHi,X,Y};
+  const exag=((H-mt-mb)/(ymax-ymin))/((W-ml-mr)/span);   // 縦倍率＝縦1mあたりのpx ÷ 横1mあたりのpx（描いた通りの値）
+  SCAL={W,H,ml,mr,mt,mb,xLo,xHi,X,Y,exag,eqState,e0:view[0].elev,e1:view[view.length-1].elev};   // e0/e1＝表示窓の両端の標高（I2・注記の置き場所）
+  updateChartEqBtn(eqState,exag);
   const NS='http://www.w3.org/2000/svg';
   const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
   for(let i=0;i<=5;i++){const e=ymin+(ymax-ymin)*i/5,y=Y(e);
@@ -4871,23 +4935,28 @@ function drawChart(){
     add('path',{d:'M '+view.map(p=>`${X(p.dist)} ${Y(p.elev)}`).join(' L '),fill:'none',stroke:'#3fa7ff','stroke-width':1,opacity:0.28});
   }
   add('path',{d:'M '+view.map((p,i)=>`${X(p.dist)} ${Y(dispE[i])}`).join(' L '),fill:'none',stroke:'#3fa7ff','stroke-width':2});
-  add('text',{x:(ml+W-mr)/2,y:H-3,'text-anchor':'middle'},'水平距離 (m)  左=崖上側 / 右=崖下側');
-  add('text',{x:13,y:H/2,'text-anchor':'middle',transform:`rotate(-90 13 ${H/2})`},'標高 (m)');
+  SCAL.prof=view.map((p,i)=>[X(p.dist),Y(dispE[i])]);   // 描いた線の座標（declutterChartLabels が、順位3以上のラベルをこの線に載せないために使う）
+  // 横軸ラベルの左右（I2）は描いた線の両端の標高から決める（axisXTitle）
+  add('text',{x:(ml+W-mr)/2,y:H-3,'text-anchor':'middle',class:'axis-x'},axisXTitle());
+  const yTitleX=ml-45;   // 目盛りの数字の左（ml=58 なら従来どおり13。縦横1:1で描画枠が内側へ寄った時はそれに付いていく）
+  add('text',{x:yTitleX,y:H/2,'text-anchor':'middle',transform:`rotate(-90 ${yTitleX} ${H/2})`},'標高 (m)');
+  // 縦倍率を常に出す（I1）。描画枠の上の余白（文字ラベルが入らない行）の左端＝チャート左上
+  add('text',{x:ml,y:11,class:'exag'+(exagIsOne(exag)?' one':(eqState==='fallback'?' fb':''))},exagText(exag,eqState));
   // 断面図 始点／終点。表示窓が測線の全長より狭い時は「始点」「終点」と誤認させない
   // （窓の端はそこで測線が終わっている訳ではない＝この先も地形が続く）。
   const s0=view[0], s1=view[view.length-1];
   const atTrueStart=Math.abs(s0.dist-fullLo)<1e-6, atTrueEnd=Math.abs(s1.dist-fullHi)<1e-6;
   add('circle',{cx:X(s0.dist),cy:Y(s0.elev),r:5,fill:COL.start,stroke:'#fff','stroke-width':1.5});
   if(atTrueStart){
-    add('text',{x:X(s0.dist)+8,y:Y(s0.elev)-8,fill:COL.start,'font-weight':'bold'},'始点');
+    add('text',{x:X(s0.dist)+8,y:Y(s0.elev)-8,fill:COL.start,'font-weight':'bold','data-mv':4},'始点');
   }else{
-    add('text',{x:X(s0.dist)+8,y:Y(s0.elev)-8,fill:'#8fa3b8','font-size':'11'},`←この先 ${s0.dist.toFixed(0)}m 続く`);
+    add('text',{x:X(s0.dist)+8,y:Y(s0.elev)-8,fill:'#8fa3b8','font-size':'11','data-mv':4},`←この先 ${s0.dist.toFixed(0)}m 続く`);
   }
   add('circle',{cx:X(s1.dist),cy:Y(s1.elev),r:5,fill:COL.end,stroke:'#fff','stroke-width':1.5});
   if(atTrueEnd){
-    add('text',{x:X(s1.dist)-8,y:Y(s1.elev)-8,'text-anchor':'end',fill:COL.end,'font-weight':'bold'},'終点');
+    add('text',{x:X(s1.dist)-8,y:Y(s1.elev)-8,'text-anchor':'end',fill:COL.end,'font-weight':'bold','data-mv':4},'終点');
   }else{
-    add('text',{x:X(s1.dist)-8,y:Y(s1.elev)-8,'text-anchor':'end',fill:'#8fa3b8','font-size':'11'},`終点(標高${fullEndElev.toFixed(1)}m)まで${(fullHi-s1.dist).toFixed(0)}m→`);
+    add('text',{x:X(s1.dist)-8,y:Y(s1.elev)-8,'text-anchor':'end',fill:'#8fa3b8','font-size':'11','data-mv':4},`終点(標高${fullEndElev.toFixed(1)}m)まで${(fullHi-s1.dist).toFixed(0)}m→`);
   }
   drawPicks();
   drawPointPick();
@@ -4978,6 +5047,7 @@ function drawPicks(){
   if(!SCAL) return;
   const svg=document.getElementById('chart');
   svg.querySelectorAll('.pick').forEach(e=>e.remove());
+  const axT=svg.querySelector('text.axis-x'); if(axT) axT.textContent=axisXTitle();   // 手動で崖の2点を選び直した時も（崖上）（崖下）を追随させる
   const NS='http://www.w3.org/2000/svg';
   const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);el.setAttribute('class','pick');for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
   const two=picks.length===2;
@@ -4989,7 +5059,7 @@ function drawPicks(){
     const x=SCAL.X(p.dist),y=SCAL.Y(p.elev);
     add('line',{x1:x,y1:SCAL.mt,x2:x,y2:SCAL.H-SCAL.mb,stroke:color,'stroke-width':1.5,'stroke-dasharray':'4,3'});
     add('circle',{cx:x,cy:y,r:5,fill:color,stroke:'#fff','stroke-width':1.5});
-    add('text',{x:x,y:y-9,'text-anchor':'middle',fill:color,'font-weight':'bold'},`${lbl} ${p.elev.toFixed(1)}m`);
+    add('text',{x:x,y:y-9,'text-anchor':'middle',fill:color,'font-weight':'bold','data-mv':1},`${lbl} ${p.elev.toFixed(1)}m`);   // data-mv＝重なり回避の動かしにくさ（declutterChartLabels）
   });
   if(two){
     const a=picks[0],b=picks[1];
@@ -4998,13 +5068,19 @@ function drawPicks(){
     add('line',{x1:SCAL.X(a.dist),y1:yhi,x2:xMid,y2:yhi,stroke:'#ffcf66','stroke-width':1,'stroke-dasharray':'3,3'});
     add('line',{x1:SCAL.X(b.dist),y1:ylo,x2:xMid,y2:ylo,stroke:'#ffcf66','stroke-width':1,'stroke-dasharray':'3,3'});
     add('line',{x1:xMid,y1:yhi,x2:xMid,y2:ylo,stroke:'#ffb020','stroke-width':3});
-    // 30度基準線（崖下端＝低い方の点から上方へ）。注記は右下に固定して崖高と重ねない
+    // 30度基準線（崖下端＝低い方の点から上方へ）。注記は右下に固定して崖高と重ねない。
+    // 縦倍率が1でない時は、白破線が画面上では30°に見えない（縦倍率のぶん違って見える）ことを添える（I1）
     const lo=a.elev<=b.elev?a:b, hiP=a.elev<=b.elev?b:a;
     const tanA=Math.tan(rad(parseFloat(document.getElementById('pAng').value)||30));
     const zEnd=lo.elev+tanA*Math.abs(hiP.dist-lo.dist);
     add('line',{x1:SCAL.X(lo.dist),y1:SCAL.Y(lo.elev),x2:SCAL.X(hiP.dist),y2:SCAL.Y(zEnd),stroke:'#ffffff','stroke-width':1.5,'stroke-dasharray':'6,4'});
-    add('text',{x:SCAL.W-SCAL.mr-4,y:SCAL.H-SCAL.mb-6,'text-anchor':'end',fill:'#cfd8e3','font-size':'11'},
+    // 注記は断面の線が高い側の下隅（線から遠い側）に置く。右下に固定すると、下って終わる断面（函南）では低い側の終点・崖下端の近くに被る
+    const noteRight=SCAL.e1>=SCAL.e0, noteX=noteRight?SCAL.W-SCAL.mr-4:SCAL.ml+6, noteAnchor=noteRight?'end':'start';
+    const noteY=SCAL.H-SCAL.mb-6, skewed=!exagIsOne(SCAL.exag);
+    add('text',{x:noteX,y:skewed?noteY-14:noteY,'text-anchor':noteAnchor,fill:'#cfd8e3','font-size':'11','data-mv':5,'data-lbl':'note'},
       '白破線=30°基準線'+(demResolutionM(SECTION_HSRC)? '／薄い青線=DEM生値(0.1m刻みの階段)':''));
+    if(skewed) add('text',{x:noteX,y:noteY,'text-anchor':noteAnchor,fill:'#cfd8e3','font-size':'11','data-mv':5,'data-lbl':'note'},
+      `画面上の角度は縦倍率(×${SCAL.exag.toFixed(1)})のぶん違って見える`);
     // === 2H影響ラインを断面図にも表示（崖下端から水平2H。崖下側と崖上側の両方＝twoHBoth()・B1）===
     const mul=parseFloat(document.getElementById('pMul').value)||2;
     const H=Math.abs(a.elev-b.elev);
@@ -5013,10 +5089,13 @@ function drawPicks(){
     const emph=emphasizedTwoHSide();   // 帯の断面なら敷地のある側（赤＝崖下側／シアン＝崖上側）。それ以外は null＝両側とも同じ強さ
     const dLo=Math.min(SAMPLES[0].dist,SAMPLES[SAMPLES.length-1].dist), dHi=Math.max(SAMPLES[0].dist,SAMPLES[SAMPLES.length-1].dist);
     const xb=SCAL.X(baseP.dist), yb=SCAL.Y(baseP.elev);
-    // 数値ラベルは「対応する線の真横」に同じ強調で描く（左上の凡例はやめる）
-    const lab=(x,y,txt,col,sz,anchor)=>{
-      add('text',{x,y,'text-anchor':anchor,fill:'#0f1720','stroke':'#0f1720','stroke-width':5,'stroke-linejoin':'round','font-weight':'bold','font-size':sz},txt);
-      add('text',{x,y,'text-anchor':anchor,fill:col,'font-weight':'bold','font-size':sz},txt);
+    // 数値ラベルは「対応する線の真横」に同じ強調で描く（左上の凡例はやめる）。mv＝重なり回避の動かしにくさ（declutterChartLabels）。
+    // 縁取りと本体の2枚は同じ data-lbl で1つのラベルとして一緒に動く
+    let lblSeq=0;
+    const lab=(x,y,txt,col,sz,anchor,mv)=>{
+      const id='L'+(lblSeq++);
+      add('text',{x,y,'text-anchor':anchor,fill:'#0f1720','stroke':'#0f1720','stroke-width':5,'stroke-linejoin':'round','font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id},txt);
+      add('text',{x,y,'text-anchor':anchor,fill:col,'font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id},txt);
     };
     // 強調する側を最後に描く（重なっても上に出る）。強調なし(null)なら宣言表の順
     TWOH_SIDES.slice().sort((p,q)=>(emph===p[0]?1:0)-(emph===q[0]?1:0)).forEach(([side,name])=>{
@@ -5036,18 +5115,67 @@ function drawPicks(){
       //    強調なし(null)の時は崖下側を上・崖上側を下（2つの大きなラベルが同じ行で重ならないように）。
       //    線外の点は、その縦線（測線の端）の上端に『線外◯m先』を添える（端の印の横には崖下端などのラベルがあって重なるため）
       const txt=`2H ${name} = ${twoH.toFixed(1)} m`, above=(emph==null)?(side==='down'):strong;
-      if(off) lab(x2+(p.dist>dHi?-8:8), SCAL.mt+14, `${txt} ／ 線外 ${off.toFixed(0)}m先`, strong?'#ff5d7a':col, strong?'16':'13', p.dist>dHi?'end':'start');
-      else    lab((xb+x2)/2, above?yb-10:yb+(strong?24:17), txt, strong?'#ff5d7a':col, strong?'23':'13', 'middle');
+      //    他のラベル（始点・崖上端など）と重なる時は declutterChartLabels() が上下へずらす（単一断面で両側とも測線の外だと、2つの『線外』ラベルが上端に並び、
+      //    左側が始点／崖上端のラベルに重なっていた）
+      if(off) lab(x2+(p.dist>dHi?-8:8), SCAL.mt+14, `${txt} ／ 線外 ${off.toFixed(0)}m先`, strong?'#ff5d7a':col, strong?'16':'13', p.dist>dHi?'end':'start', 3);
+      else    lab((xb+x2)/2, above?yb-10:yb+(strong?24:17), txt, strong?'#ff5d7a':col, strong?'23':'13', 'middle', 3);
     });
     // ① 崖高H：高さを表すオレンジ縦線（xMid, yhi〜ylo）の真横にオレンジ太字で
     const yMidH=(yhi+ylo)/2;
-    lab(xMid+10, yMidH+8, 'H = '+H.toFixed(1)+' m', '#ffb020', '23', 'start');
+    lab(xMid+10, yMidH+8, 'H = '+H.toFixed(1)+' m', '#ffb020', '23', 'start', 2);
     // 選択2点を直接結ぶ細い直線＋角度ラベル（H・2Hの直交表示とは別に、実測の2点間勾配を可視化）
     const dxAB=Math.abs(a.dist-b.dist);
     const angAB=dxAB>0?deg(Math.atan2(H,dxAB)):90;
     add('line',{x1:SCAL.X(a.dist),y1:SCAL.Y(a.elev),x2:SCAL.X(b.dist),y2:SCAL.Y(b.elev),stroke:'#7ee0a3','stroke-width':1.5,'stroke-dasharray':'3,3'});
-    lab(xMid, yMidH-18, `選択2点間 勾配 ${angAB.toFixed(1)}°`, '#7ee0a3', '13', 'middle');
+    lab(xMid, yMidH-18, `選択2点間 勾配 ${angAB.toFixed(1)}°`, '#7ee0a3', '13', 'middle', 2);
   }
+  declutterChartLabels();
+}
+/* 文字ラベル同士が重なったら、動かせるラベルをずらして避ける（2026-10-11）。
+   ラベルは data-mv＝『動かしにくさ』の順位（1=崖上端/崖下端/📍 2=H・角度 3=2H 4=始点・終点 5=注記。小さいほど動かさない）を持ち、
+   目盛り・軸の文字・縦倍率（data-mv なし）は動かさない。順位の小さい方から置いていき、既に置いたラベル・点（マーカー）と重なるなら
+   ずらす。ずらし方は3段: ①上下に LBL_STEP(8px) ずつ（近い順に最大 LBL_TRIES 段）。順位3以上（2H・始点終点・注記）はこの段だけ断面の線（SCAL.prof）
+   にも載らない位置を探す ②線は諦めて文字・点だけ避ける上下のずらし ③それでも無ければ左右にも LBL_HSTEP(16px) ずつずらす（画面が狭く短い時の最後の手段）。
+   描画枠の外へは出さない。どうしても避けられない時は元の位置のまま（重なりを残す）。
+   draw のたびに最後に1回走り、毎回ずらしを外して測り直すので何度呼んでもよい（drawChart/drawPicks/drawPointPick の終わりから）。
+   文字の重なり判定は getBBox（文字の外枠）の上下 2px（行の余白）を除いた箱＝実際に字が触れる範囲。data-lbl が同じ要素（縁取りと本体の2枚・注記の2行）は
+   和集合の箱で1つのブロックとして一緒に動く。崖上端・下端のラベルは点の真上に置くのが約束なので、断面の線は避けない。 */
+const LBL_STEP=8, LBL_TRIES=15, LBL_HSTEP=16, LBL_HTRIES=8;
+function declutterChartLabels(){
+  const svg=document.getElementById('chart');
+  if(!svg||!SCAL||!svg.getBoundingClientRect().width) return;   // 非表示（寸法0）の時は測れない
+  const box=el=>{ try{ const b=el.getBBox(); return b.width>0 ? {x:b.x, y:b.y+2, w:b.width, h:Math.max(1,b.height-4)} : null; }catch(e){ return null; } };
+  const hit=(p,q)=>Math.min(p.x+p.w,q.x+q.w)-Math.max(p.x,q.x)>0.5 && Math.min(p.y+p.h,q.y+q.h)-Math.max(p.y,q.y)>0.5;   // 検査(tools/check_section_display.py)の1pxより厳しく見て、測り直した時の端数でも重ならない
+  // 線との重なりは、ラベルの箱を3pxずつ縮めて見る（線にかすめるだけなら動かさない）
+  const hitLine=(p,q)=>Math.min(p.x+p.w-3,q.x+q.w)-Math.max(p.x+3,q.x)>0 && Math.min(p.y+p.h-3,q.y+q.h)-Math.max(p.y+3,q.y)>0;
+  const movers=[...svg.querySelectorAll('[data-mv]')];
+  movers.forEach(el=>el.removeAttribute('transform'));
+  const groups=new Map();
+  movers.forEach((el,i)=>{ const k=el.getAttribute('data-lbl')||('#'+i); if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(el); });
+  // 動かさない文字（目盛り・軸の文字・縦倍率。縦のラベルは transform を持つので測らない＝getBBox が回転前の箱を返す）と、点（マーカー）
+  const placed=[...svg.querySelectorAll('text:not([data-mv]):not([transform])')].map(box).filter(Boolean);
+  svg.querySelectorAll('circle').forEach(c=>{ const r=(+c.getAttribute('r')||5)+1, x=+c.getAttribute('cx'), y=+c.getAttribute('cy'); placed.push({x:x-r, y:y-r, w:2*r, h:2*r}); });
+  const line=[], pf=SCAL.prof||[];   // 断面の線を、隣り合う点ごとの小さな箱にする
+  for(let i=1;i<pf.length;i++){ const a=pf[i-1], b=pf[i]; line.push({x:Math.min(a[0],b[0])-1, y:Math.min(a[1],b[1])-1, w:Math.abs(a[0]-b[0])+2, h:Math.abs(a[1]-b[1])+2}); }
+  const dys=[0]; for(let k=1;k<=LBL_TRIES;k++) dys.push(-k*LBL_STEP, k*LBL_STEP);       // 0, -8, +8, -16, +16 …（近い順）
+  const dxs=[]; for(let k=1;k<=LBL_HTRIES;k++) dxs.push(-k*LBL_HSTEP, k*LBL_HSTEP);     // -16, +16, -32, +32 …（③の左右）
+  [...groups.values()].sort((g,h)=>(+g[0].getAttribute('data-mv'))-(+h[0].getAttribute('data-mv'))).forEach(g=>{
+    const bs=g.map(box).filter(Boolean); if(!bs.length) return;
+    const x0=Math.min(...bs.map(q=>q.x)), y0=Math.min(...bs.map(q=>q.y)), x1=Math.max(...bs.map(q=>q.x+q.w)), y1=Math.max(...bs.map(q=>q.y+q.h));
+    const b0={x:x0, y:y0, w:x1-x0, h:y1-y0};   // ブロック全体の箱
+    const mv=+g[0].getAttribute('data-mv');
+    const stages=[[mv>=3,[0]], [false,[0]], [false,dxs]];   // [断面の線も避ける?, 左右のずらし]
+    for(const [avoidLine,xs] of stages){
+      for(const dx of xs) for(const dy of dys){
+        const b={x:b0.x+dx, y:b0.y+dy, w:b0.w, h:b0.h};
+        if(b.y<SCAL.mt-4 || b.y+b.h>SCAL.H-SCAL.mb+4 || b.x<2 || b.x+b.w>SCAL.W-2) continue;   // 描画枠の外（縦倍率を置く上の余白・目盛りの行）へは出さない
+        if(placed.some(q=>hit(b,q)) || (avoidLine && line.some(q=>hitLine(b,q)))) continue;
+        if(dx||dy) g.forEach(el=>el.setAttribute('transform',`translate(${dx} ${dy})`));
+        placed.push(b); return;
+      }
+    }
+    placed.push(b0);   // 避けられなかった: 元の位置のまま
+  });
 }
 
 /* ====== ポイント指定（チャート1クリック→平面図に同色マーカー。2026-08-21項目2） ======
@@ -5058,13 +5186,15 @@ function drawPointPick(){
   if(!SCAL) return;
   const svg=document.getElementById('chart');
   svg.querySelectorAll('.ppick').forEach(e=>e.remove());
-  if(!pointPick) return;
-  const NS='http://www.w3.org/2000/svg';
-  const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);el.setAttribute('class','ppick');for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
-  const x=SCAL.X(pointPick.dist),y=SCAL.Y(pointPick.elev);
-  add('line',{x1:x,y1:SCAL.mt,x2:x,y2:SCAL.H-SCAL.mb,stroke:'#ffd166','stroke-width':1.5,'stroke-dasharray':'4,3'});
-  add('circle',{cx:x,cy:y,r:5,fill:'#ffd166',stroke:'#fff','stroke-width':1.5});
-  add('text',{x:x,y:y-9,'text-anchor':'middle',fill:'#ffd166','font-weight':'bold'},`📍 ${pointPick.elev.toFixed(1)}m`);
+  if(pointPick){
+    const NS='http://www.w3.org/2000/svg';
+    const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);el.setAttribute('class','ppick');for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
+    const x=SCAL.X(pointPick.dist),y=SCAL.Y(pointPick.elev);
+    add('line',{x1:x,y1:SCAL.mt,x2:x,y2:SCAL.H-SCAL.mb,stroke:'#ffd166','stroke-width':1.5,'stroke-dasharray':'4,3'});
+    add('circle',{cx:x,cy:y,r:5,fill:'#ffd166',stroke:'#fff','stroke-width':1.5});
+    add('text',{x:x,y:y-9,'text-anchor':'middle',fill:'#ffd166','font-weight':'bold','data-mv':1},`📍 ${pointPick.elev.toFixed(1)}m`);
+  }
+  declutterChartLabels();   // 📍のラベルが増減すると、他のラベルの空きも変わる
 }
 function drawPointPickOnMap(){
   pointPickLayer.clearLayers();
@@ -5114,6 +5244,7 @@ document.getElementById('chart').addEventListener('click',ev=>{
   const svg=ev.currentTarget, pt=svg.createSVGPoint();
   pt.x=ev.clientX; pt.y=ev.clientY;
   const u=pt.matrixTransform(svg.getScreenCTM().inverse());
+  if(u.x<SCAL.ml-1 || u.x>SCAL.W-SCAL.mr+1) return;   // 描画枠の左右の外は無視（縦横1:1で描画枠が内側へ寄ると広い余白ができる。窓の外のサンプルを選ばせない）
   const d=SCAL.xLo+(u.x-SCAL.ml)/(SCAL.W-SCAL.ml-SCAL.mr)*(SCAL.xHi-SCAL.xLo);
   let near=SAMPLES[0],md=Infinity;
   SAMPLES.forEach(p=>{const dd=Math.abs(p.dist-d);if(dd<md){md=dd;near=p;}});
