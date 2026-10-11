@@ -15,7 +15,9 @@
             延長を採用した断面は 崖下端不変(<0.01m)・H が延長前以上・twoH＝倍率×H・reach が延長後の理論点と一致。
             全区間 detectCore の H との独立な突合、延長再判定の自己テスト（合成断面）、detectCore() の呼び出し元の静的検査。
             --pre-b5-dir を渡すと、B5より前のコードの dump と比べて short の本数・使用可面積・延長しなかった断面の不変を確かめる。
-  単位2 B1  （未実装・後続の作業単位で check_b1_two_h_side を足す。dump には chart.end2H / d2 を既に入れてある）
+  単位2 B1  2H点は崖下端から崖下側・崖上側の両方に描かれ（地図・チャート・確定・サマリ）、強調される側（赤＝崖下側／シアン＝崖上側）が
+            帯の reach と同じ点・同じ側（生成直後 0.5m以内・復元は H差とずれの分だけ許容）。測線の外の点は端に印＋『線外◯m先』。
+            twoHBoth / emphasizedTwoHSide の自己テスト、twoHSign / twoHDir を呼ぶのは twoHBoth だけという静的検査（漏れ検出）。
 
 使い方:
   python tools/check_section_consistency.py                       # 函南(hannan)を全検査
@@ -668,6 +670,143 @@ def check_static_detectcore(rep, root):
               f"検出 {[(f, n) for n, f in b]}")
 
 
+SIDE_NAME = {"down": "崖下側", "up": "崖上側"}
+
+
+def _dot_en(o, a, b):
+    """o を原点にした a 方向と b 方向の内積（東・北メートル）。同じ向きなら正、逆向きなら負。"""
+    ea, eb = to_en(a, o), to_en(b, o)
+    return ea[0] * eb[0] + ea[1] * eb[1]
+
+
+def check_b1_rows(rep, label, rows, mul, orig_by_pos=None):
+    """単位2（B1）: 帯の断面を開くと、崖下端から崖下側・崖上側の2H点が描かれ、強調される側（赤＝崖下側／シアン＝崖上側）が帯の reach と同じ点になる。
+    rows: [{key, chart, strip}]。期待値は帯の色（strip.red/cyan）と幾何だけから独立に出し、実際に描かれた点（地図の点・チャートの円）を読む。
+    復元（orig_by_pos あり）は reach が保存した生成時の点・2H点が復元した崖（H と崖下端が少しずれる）から求めた点なので、
+    許容を『0.5m＋倍率×|H差|＋崖下端のずれ』に広げる（最悪でも 0.5＋倍率×1.5＋0.6m＝倍率2で4.1m）。"""
+    rep.say(f"== 単位2 (B1): 2H点は崖下端から両側（強調するのは敷地のある側＝帯の色） — {label} ==")
+    rs = [r for r in rows if r["chart"].get("ok")]
+    if not rs:
+        rep.say("  対象なし"); return
+    rep.check("2H点を描いた記録がある(drawn。B1より前のコードには無い)", len(rs), [r["key"] for r in rs if not r["chart"].get("drawn")])
+    rs = [r for r in rs if r["chart"].get("drawn") and (r["strip"].get("red") or r["strip"].get("cyan"))]
+    if not rs:
+        return
+    bad = {k: [] for k in ("map_n", "side", "reach", "same", "other", "dist", "chart_n", "chart_pos", "label", "plot")}
+    gaps, off_strong, off_weak, old_opp, old_off = [], [], [], 0, 0
+    for r in rs:
+        k = "red" if r["strip"].get("red") else "cyan"
+        sd, ch, key = r["strip"][k], r["chart"], r["key"]
+        dr, foot = ch["drawn"], ch["foot"]
+        want = "down" if k == "red" else "up"
+        other = "up" if want == "down" else "down"
+        T = mul * ch["H"]
+        tol, o = TOL_REACH_M, (orig_by_pos or {}).get(key)
+        if o:
+            tol += mul * abs(ch["H"] - (o["crest"]["elev"] - o["foot"]["elev"])) + hv(foot, o["foot"])
+        mp = {m["side"]: m for m in dr["map"]}
+        if sorted(mp) != ["down", "up"] or len(dr["map"]) != 2 or sum(1 for m in dr["map"] if m["strong"]) != 1:
+            bad["map_n"].append(key); continue
+        if not mp[want]["strong"]: bad["side"].append(key)
+        g = hv(mp[want], sd["reach"]); gaps.append(g)
+        if g >= tol: bad["reach"].append((key, round(g, 2), round(tol, 2)))
+        if _dot_en(foot, sd["reach"], mp[want]) <= 0: bad["same"].append(key)
+        if _dot_en(foot, sd["reach"], mp[other]) >= 0: bad["other"].append(key)
+        if any(abs(hv(foot, mp[s]) - T) >= 0.05 for s in mp): bad["dist"].append(key)
+        cc = {c["side"]: c for c in dr["chart"]}
+        if sorted(cc) != ["down", "up"] or len(dr["chart"]) != 2 or any(cc[s]["strong"] != mp[s]["strong"] for s in cc):
+            bad["chart_n"].append(key); continue
+        sgn = 1 if ch["crest"]["dist"] > foot["dist"] else -1        # 稜線側が dist の増える側か減る側か
+        lo, hi = ch["range"]
+        for s in ("down", "up"):
+            exp = foot["dist"] + (sgn if s == "up" else -sgn) * T     # 崖下端から稜線側(up)／反対側(down)へ 倍率×H
+            clamped = min(max(exp, lo), hi); off = abs(exp - clamped)  # 測線の外なら端まで・はみ出した量
+            if abs(cc[s]["dist"] - clamped) > 1e-3 or abs(cc[s]["off"] - off) > 0.06: bad["chart_pos"].append((key, s))
+            if off > 1e-6: (off_strong if s == want else off_weak).append(key)
+            if not any(f"2H {SIDE_NAME[s]}" in t and ("線外" in t) == (off > 1e-6) for t in dr["labels"]): bad["label"].append((key, s))
+            if not (dr["plot"]["left"] - 0.6 <= cc[s]["x"] <= dr["plot"]["right"] + 0.6): bad["plot"].append((key, s))
+        if hv(ch["end2H"], sd["reach"]) > 1.0 and _dot_en(foot, sd["reach"], ch["end2H"]) <= 0: old_opp += 1   # 旧方式（崖下側1点）が帯と逆側だった断面
+        if not (lo - 1e-6 <= ch["d2"] <= hi + 1e-6): old_off += 1                                              # 旧方式の点が測線の外だった断面
+    n = len(rs)
+    rep.check("地図に2H点が崖下側・崖上側の2つ置かれ、強調（太い）側が1つだけ", n, bad["map_n"])
+    rep.check("強調される側が帯の色どおり（赤＝崖下側／シアン＝崖上側）", n, bad["side"])
+    rep.check(f"強調される2H点が帯の reach と一致（{'復元: H差・崖下端のずれの分だけ許容' if orig_by_pos is not None else f'<{TOL_REACH_M}m'}）", n, bad["reach"],
+              f"max={max(gaps, default=0):.3f}m" + (f"（許容の最悪値 {TOL_REACH_M + mul * TOL_RESTORE_H + TOL_RESTORE_POS_M:.1f}m）" if orig_by_pos is not None else ""))
+    rep.check("強調される2H点が帯の reach と同じ側（same side）", n, bad["same"])
+    rep.check("反対側の2H点は崖下端をはさんで逆側", n, bad["other"])
+    rep.check("2H点はどちらも崖下端から 倍率×H の距離(<0.05m)", n, bad["dist"])
+    rep.check("チャートに2H点が2つ描かれ、強調側が地図と一致", n, bad["chart_n"])
+    rep.check("チャートの2H点の位置が『崖下端から稜線側／反対側へ 倍率×H』（測線の外は端）", n, bad["chart_pos"])
+    rep.check("『線外◯m先』のラベルは測線の外の2H点にだけ付く", n, bad["label"])
+    rep.check("チャートの2H点が描画領域の内側（画面外へ出ない）", n, bad["plot"])
+    rep.say(f"    測線の外に出た2H点: 強調側 {len(off_strong)}本／反対側 {len(off_weak)}本（端に印＋『線外』）。"
+            f"参考（旧方式＝崖下側1点）: 帯と逆側 {old_opp}/{n}・測線の外 {old_off}/{n}")
+
+
+def check_b1_confirm(rep, d):
+    """確定(confirmCliff)とサマリ(buildSummary)も崖下側・崖上側の両方の2H点を出す（代表断面）。"""
+    c = d.get("b1Confirm")
+    if not c or not c.get("last"):
+        rep.say("  確定／サマリの2H点: 計測なし(B1より前のコード)"); return
+    rep.say(f"== 単位2 (B1): 確定とサマリ（代表断面 #{c['strip'] + 1}） ==")
+    last, pts = c["last"], {p["side"]: p for p in c["pts"]}
+    ok_pts = sorted(pts) == ["down", "up"] and len(c["pts"]) == 2 and sum(1 for p in c["pts"] if p["strong"]) == 1
+    rep.check("確定した崖の地図に2H点が崖下側・崖上側の2つ（強調1つ）", 1, [] if ok_pts else ["点の数・側が不正"])
+    ends = {"down": last.get("endDown"), "up": last.get("endUp")}
+    T = d["mul"] * last["H"]
+    ok_end = ok_pts and all(ends[s] and hv(pts[s], ends[s]) < 1e-3 and abs(hv(last["bottom"], pts[s]) - T) < 0.05 for s in ends)
+    rep.check("確定データ(endDown/endUp)が地図の点と一致し、崖下端から 倍率×H の距離", 1, [] if ok_end else ["不一致"])
+    f7 = lambda p: f"lat:{p['lat']:.7f} lon:{p['lon']:.7f}"
+    line = f"2H到達点 崖下側 {f7(ends['down'])} ／ 崖上側 {f7(ends['up'])}" if (ends["down"] and ends["up"]) else None
+    rep.check("サマリに『2H到達点 崖下側 …／崖上側 …』が出る（確定前の今の崖・確定後とも）", 1,
+              [] if (line and line in c["summary"] and line in c["summaryCur"]) else ["サマリに2H到達点の行が無い／値が違う"])
+
+
+def check_b1_unit(rep, d):
+    """B1 の純関数（twoHBoth / emphasizedTwoHSide）の自己テスト。"""
+    rep.say("== 単位2 (B1): 純関数の自己テスト ==")
+    u = d.get("unitTests") or {}
+    if "b1R" not in u:
+        rep.say("  関数が無い(B1より前のコード)ため対象外"); return
+    R, L_, E = u["b1R"], u["b1L"], u["b1Emph"]
+    near = lambda a, b, t=0.01: abs(a - b) < t
+    cases = [
+        ("稜線が dist の大きい側(東): up=崖下端+2H(70m)・down=崖下端−2H(30m)・地図は up が東・down が西",
+         near(R["upDist"], 70) and near(R["downDist"], 30) and R["upLon"] == 1 and R["downLon"] == -1 and near(R["twoH"], 20)),
+        ("鏡像（稜線が dist の小さい側）: up=30m・down=70m・地図は up が西・down が東",
+         near(L_["upDist"], 30) and near(L_["downDist"], 70) and L_["upLon"] == -1 and L_["downLon"] == 1),
+        ("2点とも崖下端から 倍率×H(20m)", all(near(x, 20, 0.05) for x in (R["downM"], R["upM"], L_["downM"], L_["upM"]))),
+        ("down は従来の twoHSign/twoHDir の点と一致（崖下側の実装は変えていない）", R["legacy"] < 1e-6 and L_["legacy"] < 1e-6),
+        ("強調: 赤→崖下側・シアン→崖上側・赤とシアン両方の断面→赤を優先して崖下側", E["red"] == "down" and E["cyan"] == "up" and E["both"] == "down"),
+        ("強調しない: 手動指定／帯の崖でない(runAuto)／自動判定なし／帯の断面でない／別の断面線のSAMPLES(generateSection後)／崖の座標なし",
+         all(E[k] is None for k in ("manual", "notFromBand", "noAutoDet", "noStrip", "otherSamples", "noCoords"))),
+    ]
+    rep.check("twoHBoth / emphasizedTwoHSide の自己テスト", len(cases), [name for name, ok in cases if not ok])
+
+
+def check_unit2(rep, d):
+    """単位2（B1）: 生成直後・保存呼び出し後の全断面、確定とサマリ、純関数。"""
+    mul = d["mul"]
+    check_b1_rows(rep, "生成直後(fresh)", [{"key": f["i"], "chart": f["chart"], "strip": f["strip"]} for f in d["fresh"]], mul)
+    if d.get("restored"):
+        check_b1_rows(rep, "保存呼び出し後(restored)", [{"key": r["j"], "chart": r["chart"], "strip": r["strip"]} for r in d["restored"]], mul, restored_orig(d))
+    check_b1_confirm(rep, d)
+    check_b1_unit(rep, d)
+
+
+def check_static_twoh(rep, root):
+    """B1 の漏れ検出（恒久化の片割れ）: 2H点の向きを決める twoHSign() を呼ぶのは twoHDir / twoHBoth だけ、twoHDir() を呼ぶのは twoHBoth だけ。
+    片側だけの2H点（敷地が崖の上にある物件で逆を向く＝向き・符号の4件目の型）を新しく作る経路が増えたら落ちる。
+    あわせて、2H点を求める既知の経路（断面図・チャート窓・地図プレビュー・確定・サマリ）が twoHBoth() を通っていること。"""
+    rep.say("== 静的検査(B1): 2H点の向きは twoHBoth() だけが決める ==")
+    s, dd, b = scan_calls(root, "twoHSign"), scan_calls(root, "twoHDir"), scan_calls(root, "twoHBoth")
+    fmt = lambda hits, ok: [f"{f or '(関数外)'}:{n}行" for n, f in hits if f not in ok]
+    rep.check("twoHSign() を呼ぶ関数が twoHDir / twoHBoth だけ", max(1, len(s)), fmt(s, ("twoHDir", "twoHBoth")), f"検出 {[(f, n) for n, f in s]}")
+    rep.check("twoHDir() を呼ぶ関数が twoHBoth だけ", max(1, len(dd)), fmt(dd, ("twoHBoth",)), f"検出 {[(f, n) for n, f in dd]}")
+    need = ("drawPicks", "chartWindow", "drawCliff", "confirmCliff", "buildSummary")
+    rep.check("2H点を求める既知の経路が twoHBoth() を通る", len(need), [f for f in need if f not in {f for _, f in b}], f"検出 {sorted({f for _, f in b})}")
+
+
 def run_checks(d, baseline, rep, units, pre=None):
     rep.say(f"##### 物件 {d['site']}: 帯{len(d['strips'])}断面中 赤{sum(1 for s in d['strips'] if s.get('red'))}本・シアン{sum(1 for s in d['strips'] if s.get('cyan'))}本"
             f"（生成 {d.get('genSec', 0):.0f}秒）  {d.get('bandProg')}")
@@ -678,6 +817,20 @@ def run_checks(d, baseline, rep, units, pre=None):
     if "2a" in units:
         check_b5(rep, d, pre)
         check_b5_unit(rep, d)
+    if "2" in units:
+        check_unit2(rep, d)
+
+
+def restored_orig(d):
+    """復元後の並び（赤の検出済み(生成順)→シアンの検出済み(生成順)）に直した、生成時の側(foot/crest/reach)。{復元後の位置: side}。
+    保存されるのは各色2本以上のときだけ（saved の本数が0の色は復元側に存在しない）。"""
+    saved0 = d.get("saved") or {}
+    orig = []
+    if saved0.get("nL"):
+        orig += [f["strip"]["red"] for f in d["fresh"] if f["strip"].get("red")]
+    if saved0.get("nL2"):
+        orig += [f["strip"]["cyan"] for f in d["fresh"] if f["strip"].get("cyan")]
+    return {j: sd for j, sd in enumerate(orig) if sd.get("foot") and sd.get("crest")}
 
 
 def check_unit1(rep, d):
@@ -692,19 +845,7 @@ def check_unit1(rep, d):
     check_b2_b3(rep, "生成直後(fresh)", rows)
     # ---- 復元(restored) ----
     if d.get("restored"):
-        # 復元後の並びは「赤の検出済み(生成順)→シアンの検出済み(生成順)」。生成時の foot/crest を同じ並びに直す
-        # （保存されるのは各色2本以上のときだけ。saved の本数が0の色は復元側に存在しない）
-        saved0 = d.get("saved") or {}
-        orig = []
-        if saved0.get("nL"):
-            for f in d["fresh"]:
-                if f["strip"].get("red"): orig.append(("red", f["strip"]["red"]))
-        if saved0.get("nL2"):
-            for f in d["fresh"]:
-                if f["strip"].get("cyan"): orig.append(("cyan", f["strip"]["cyan"]))
-        orig_by_pos = {}
-        for j, (k, sd) in enumerate(orig):
-            if sd.get("foot") and sd.get("crest"): orig_by_pos[j] = sd
+        orig_by_pos = restored_orig(d)
         rrows = []
         for r in d["restored"]:
             st = r["strip"]
@@ -770,6 +911,8 @@ def main():
             check_static_single_owner(rep, args.root)
         if "2a" in units:
             check_static_detectcore(rep, args.root)
+        if "2" in units:
+            check_static_twoh(rep, args.root)
     finally:
         if srv: srv.kill()
     if rep.fails:

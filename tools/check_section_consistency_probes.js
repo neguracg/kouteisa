@@ -57,11 +57,32 @@ async (site) => {
                   shortWarnLine: verdict.innerText.indexOf('測線不足の可能性')>=0};
     if(!c) return Object.assign({ok:false}, base);
     const ang = angleOf(c);
-    // 2H点（単位2が使う。いまの実装＝twoHSign/twoHDir 経由の点）
+    // end2H/d2＝旧来の『崖下側1点』（twoHSign/twoHDir 経由）。B1より前はこれが唯一の2H点だった＝旧方式がどう間違っていたかの参考比較用。
+    // B1 以降は twoHBoth（崖下端から両側）と、チャート(SVG)・地図(cliffLayer)に『実際に描かれた』2H点をそのまま読む（drawn）
     const twoH = out.mul*c.H, brng = twoHDir(c), endP = destination(c.bottom,brng,twoH);
-    return Object.assign({ok:true, H:c.H, foot:ll(c.bottom), crest:ll(c.top), ang, isCliff:isCliffPair(c,ang),
-                          end2H:{lat:endP.lat,lon:endP.lon}, d2:c.bottom.dist+twoHSign(c.bottom,c.top)*twoH,
-                          n:SAMPLES.length, curStrip}, base);
+    const r = {ok:true, H:c.H, foot:ll(c.bottom), crest:ll(c.top), ang, isCliff:isCliffPair(c,ang),
+               end2H:{lat:endP.lat,lon:endP.lon}, d2:c.bottom.dist+twoHSign(c.bottom,c.top)*twoH,
+               n:SAMPLES.length, curStrip, range:[Math.min(SAMPLES[0].dist,SAMPLES[SAMPLES.length-1].dist), Math.max(SAMPLES[0].dist,SAMPLES[SAMPLES.length-1].dist)]};
+    if(typeof twoHBoth==='function'){
+      const b = twoHBoth(c, out.mul);
+      r.both = {twoH:b.twoH, down:{dist:b.down.dist,lat:b.down.lat,lon:b.down.lon}, up:{dist:b.up.dist,lat:b.up.lat,lon:b.up.lon}};
+      r.emph = emphasizedTwoHSide();
+      r.drawn = twoHDrawn();
+    }
+    return Object.assign(r, base);
+  };
+  // B1: 実際に描かれた2H点。チャート＝SVGの円(data-twoh)の x から断面線上の位置を逆算／地図＝cliffLayer の点(options.twoHSide)
+  const twoHDrawn = () => {
+    const svg = document.getElementById('chart');
+    const chart = [...svg.querySelectorAll('circle[data-twoh]')].map(el => {
+      const x = +el.getAttribute('cx');
+      return {side:el.getAttribute('data-twoh'), strong:el.getAttribute('data-strong')==='1', off:+el.getAttribute('data-off'), x,
+              dist:SCAL.xLo + (x-SCAL.ml)/(SCAL.W-SCAL.ml-SCAL.mr)*(SCAL.xHi-SCAL.xLo)};
+    });
+    const labels = [...svg.querySelectorAll('text.pick')].map(t => t.textContent).filter(t => t.indexOf('2H ')===0);
+    const mapPts = cl => cl.getLayers().filter(l => l.options && l.options.twoHSide)
+                           .map(l => ({side:l.options.twoHSide, strong:!!l.options.twoHStrong, lat:l.getLatLng().lat, lon:l.getLatLng().lng}));
+    return {chart, labels, map:mapPts(cliffLayer), plot:{left:SCAL.ml, right:SCAL.W-SCAL.mr}};
   };
 
   const idx = BAND_STRIPS.map((s,i)=>i).filter(i=>BAND_STRIPS[i].base||BAND_STRIPS[i].cyan);
@@ -69,6 +90,20 @@ async (site) => {
   for(const i of idx){
     await showStripSection(i);
     out.fresh.push({i, chart: chartState(), strip: snap(BAND_STRIPS[i], i)});
+  }
+
+  // B1: 確定(confirmCliff)とサマリ(buildSummary)も崖下側・崖上側の両方の2H点を出すこと（代表断面＝真ん中の断面）
+  out.b1Confirm = null;
+  if(typeof twoHBoth==='function' && idx.length){
+    await showStripSection(idx[Math.floor(idx.length/2)]);
+    const summaryCur = document.getElementById('summary').value;   // 確定前＝今開いている崖の分
+    confirmCliff();
+    const last = confirmedCliffs[confirmedCliffs.length-1];
+    const pts = confirmedLayer.getLayers().filter(l => l.options && l.options.twoHSide)
+                  .map(l => ({side:l.options.twoHSide, strong:!!l.options.twoHStrong, lat:l.getLatLng().lat, lon:l.getLatLng().lng}));
+    out.b1Confirm = {strip:curStrip, pts, summaryCur, summary:document.getElementById('summary').value,
+                     last: last ? {H:last.H, twoH:last.twoH, bottom:{lat:last.bottom.lat,lon:last.bottom.lon}, endDown:last.endDown||null, endUp:last.endUp||null} : null};
+    clearConfirmed();
   }
 
   // ---- 復元経路（保存呼び出し＝共有URLの復元と同じ buildSharedBand → 再サンプリング） ----
@@ -199,6 +234,29 @@ async () => {
                   none:gNone===null, empty:gEmpty===null,
                   dnFirst:gDn.sub[0].dist, dnM:gDn.m, dnLen:gDn.sub.length, subFLen:subF.length,
                   sorted:g2.sub.every((s,i)=>i===0 || s.dist>g2.sub[i-1].dist) && gDn.sub.every((s,i)=>i===0 || s.dist>gDn.sub[i-1].dist)};
+  }
+  // B1: twoHBoth（崖下端から崖下側・崖上側の両方）と emphasizedTwoHSide（帯の色で強調する側を決める）
+  if(typeof twoHBoth==='function' && typeof emphasizedTwoHSide==='function'){
+    const lonPerM = 1/(111320*Math.cos(35*Math.PI/180));
+    const mk = (dist, elev) => ({dist, elev, lat:35, lon:139+dist*lonPerM});   // 東へ向かって dist が増える直線
+    const tb = c => { const b = twoHBoth(c, 2); const old = destination(c.bottom, twoHDir(c), b.twoH);
+      return {twoH:b.twoH, downDist:b.down.dist, upDist:b.up.dist, downM:haversine(c.bottom,b.down), upM:haversine(c.bottom,b.up),
+              downLon:Math.sign(b.down.lon-c.bottom.lon), upLon:Math.sign(b.up.lon-c.bottom.lon), legacy:haversine(b.down, old)}; };
+    out.b1R = tb({bottom:mk(50,0), top:mk(65,10), H:10});   // 稜線が dist の大きい側（東）にある崖。2H=20m
+    out.b1L = tb({bottom:mk(50,0), top:mk(35,10), H:10});   // 鏡像（稜線が dist の小さい側）
+    const keepE = {bs:BAND_STRIPS, cs:curStrip, sm:SAMPLES, cm:cliffMode, ad:autoDet};
+    const smp = [mk(0,0), mk(1,0), mk(2,0)];
+    const P0 = {lat:0, lon:0};
+    const redSt = {samples:smp, base:P0, reach:P0, foot:mk(0,0), crest:mk(1,5)};
+    const cySt = {samples:smp, cyan:{base:P0, reach:P0, foot:mk(0,0), crest:mk(1,5)}};
+    const bothSt = {samples:smp, base:P0, reach:P0, foot:mk(0,0), crest:mk(1,5), cyan:{base:P0, reach:P0, foot:mk(0,0), crest:mk(1,9)}};
+    const noCoord = {samples:smp, base:P0, reach:P0};   // 崖の座標なし（旧4要素URLの断面）
+    const fb = {status:'ok', fromBand:true};
+    const em = (st, cs, sm, cm, ad) => { BAND_STRIPS=[st]; curStrip=cs; SAMPLES=sm; cliffMode=cm; autoDet=ad; return emphasizedTwoHSide(); };
+    out.b1Emph = {red:em(redSt,0,smp,'auto',fb), cyan:em(cySt,0,smp,'auto',fb), both:em(bothSt,0,smp,'auto',fb),
+                  manual:em(redSt,0,smp,'manual',fb), notFromBand:em(redSt,0,smp,'auto',{status:'ok'}), noAutoDet:em(redSt,0,smp,'auto',null),
+                  noStrip:em(redSt,-1,smp,'auto',fb), otherSamples:em(redSt,0,[mk(0,0),mk(1,0),mk(2,0)],'auto',fb), noCoords:em(noCoord,0,smp,'auto',fb)};
+    BAND_STRIPS=keepE.bs; curStrip=keepE.cs; SAMPLES=keepE.sm; cliffMode=keepE.cm; autoDet=keepE.ad;
   }
   return out;
 }
