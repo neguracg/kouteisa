@@ -2399,6 +2399,75 @@ function clipToSite(s,e){ // 線分s->eのうちABC敷地内またはD/E内の�
 let BAND_STRIPS=[];   // {samples,startLL,endLL,base,baseEN,up,twoH,reach,none}
 function showLoading(msg){const l=document.getElementById('loading');document.getElementById('loadingMsg').textContent=msg||'計算中…';l.classList.add('on');}
 function hideLoading(){document.getElementById('loading').classList.remove('on');}
+/* ====== 帯の片側の崖検出と、「土地側の切り口で崖が止まった」時の延長再判定（2026-10-09・B5） ======
+   帯は断面ごとに、土地の縁（＋OVERLAP 3m）で点列(sub)を切って detectCore() にかける。ところが斜面が土地の内側へ
+   続く断面では、「下端を通る30度線を超える領域」（崖の最高部Qを探す範囲）がその切り口まで続いて detectCore() が 'short' を返し、
+   切り口の向こうにある最高部を見落として H を過小評価していた（函南: 帯35断面中27断面が short。その断面を全区間で判定した H より
+   最大2.7m低い＝2H範囲を最大5.4m狭く出す＝危険側）。条例の崖高は「下端を通る30度線を超える部分の最高部まで」なので、
+   切り口で止めてはいけない。
+   → short で、かつ30度線を超える領域の終端が土地側の端から2点以内の時だけ、sub を土地の内側へ 10m ずつ延ばして判定し直す
+   （土地の反対縁まで）。★条件を「Qが端から2点以内」にしない: 函南の short 27本のうちQが端にあったのは7本だけで、残り20本は
+   Qが数点手前にあっても領域は切り口まで続いており（切り口の向こうに更に高い所がある）、Qで絞ると全区間判定との差が最大2.7m残った。
+   採用の条件（ガード）: 崖下端 foot が延長前と同じ点（1.0m以内）・種別(赤/シアン)が同じ・H が延長前以上。満たさない延長
+   （別の崖を拾った等）は採らず、直前に採用した結果（無ければ延長前の結果）を使い detStatus='short' のまま残す。
+   赤側（外が高い＝領域の終端が外側の端）の short は対象外（±30mマージンの話。DESIGN.md §4）。
+   結果に ext（試行の記録: adopted/reason/H0/H1…）を持たせ、検査と画面の注意書きがどの断面で何が起きたかを辿れるようにする。 */
+const STRIP_EXT_STEP_M=10;       // 延長の刻み
+const STRIP_EXT_NEAR_PTS=2;      // 領域の終端が土地側の端からこの点数以内なら「切り口まで続いている」とみなす
+const STRIP_EXT_FOOT_TOL_M=1.0;  // 延長後の崖下端が延長前と同じ点とみなす距離
+// sub（点列）から崖を1つ検出して崖下端(foot)・Hの最高部(crest)・種別を返す。intoSign=+1:上側sub(土地=+a方向=末尾側)/-1:下側sub(土地=先頭側)
+function detectStripCliff(sub,intoSign){
+  if(sub.length<5) return null;
+  const det=detectCore(sub);
+  if(!((det.status==='ok'||det.status==='short')&&det.baseK!=null)) return null;
+  // Q／30度線を超える領域の終端 の sub 内の添字（detectCore が低い側から読み直す=P の並びとは別なので si を使う）
+  const qSi=det.P[det.qK].si, endSi=det.P[det.endK].si;
+  const foot=sub[det.P[det.baseK].si], crest=sub[qSi];
+  const H=crest.elev-foot.elev; if(H<=0) return null;
+  const outer=intoSign>0?sub[0]:sub[sub.length-1];        // 敷地から遠い端
+  const edge =intoSign>0?sub[sub.length-1]:sub[0];         // 敷地縁側の端
+  const type=(outer.elev>edge.elev)?'red':'cyan';          // 外側が高い→崖上(赤)/低い→崖下(シアン)
+  return {type, foot, crest, H, detStatus:det.status, qSi, endSi, n:sub.length};
+}
+// sub0（samples の連続した部分列）の土地側の端を、土地の内側へ STRIP_EXT_STEP_M×k だけ延ばした点列を返す（k=1,2,…）。
+// limitA＝延長してよい限界（土地の反対縁のa座標）。k-1回目で既に限界に達していた（もう延ばせない）なら null。m＝元の端から延びた距離
+function growSubToLand(samples,sub0,intoSign,aStart,limitA,k){
+  if(!sub0.length) return null;
+  const a=s=>aStart+s.dist, EPS=1e-9;
+  if(intoSign>0){
+    const a0=a(sub0[sub0.length-1]);
+    if(a0+STRIP_EXT_STEP_M*(k-1)>=limitA-EPS) return null;      // 前の回で限界まで延ばし済み（k=1なら延ばす余地が最初から無い）
+    const to=Math.min(a0+STRIP_EXT_STEP_M*k, limitA);
+    return {sub:sub0.concat(samples.filter(s=>a(s)>a0+EPS && a(s)<=to+EPS)), m:to-a0};
+  }
+  const a0=a(sub0[0]);
+  if(a0-STRIP_EXT_STEP_M*(k-1)<=limitA+EPS) return null;
+  const to=Math.max(a0-STRIP_EXT_STEP_M*k, limitA);
+  return {sub:samples.filter(s=>a(s)<a0-EPS && a(s)>=to-EPS).concat(sub0), m:a0-to};
+}
+// 崖の検出＋延長再判定。growSub(k)＝growSubToLand のk回目（無ければ延長しない）。戻り: detectStripCliff の結果＋ext（延長を試みた時だけ）
+function refineStripCliff(sub,intoSign,growSub){
+  const first=detectStripCliff(sub,intoSign);
+  if(!first) return null;
+  const atLandEnd=(r,si)=>intoSign>0 ? (r.n-1-si)<=STRIP_EXT_NEAR_PTS : si<=STRIP_EXT_NEAR_PTS;   // sub の土地側の端から2点以内か
+  const nearLand=r=>atLandEnd(r,r.endSi);   // 30度線を超える領域が土地側の切り口まで続いている（Qが端にある場合を含む＝Q≦終端）
+  if(first.detStatus!=='short' || !nearLand(first) || !growSub) return first;
+  let cur=first, steps=0, m=0, reason='limit';
+  for(let k=1;k<=100;k++){   // 100＝暴走防止の上限（10m×100＝1km。通常は growSub が土地の反対縁で null を返して終わる）
+    const g=growSub(k);
+    if(!g){ reason='limit'; break; }                                        // 土地の反対縁まで延ばし切った
+    const r=detectStripCliff(g.sub,intoSign);
+    if(!r){ reason='no_cliff'; break; }
+    if(haversine(r.foot,first.foot)>STRIP_EXT_FOOT_TOL_M){ reason='foot_moved'; break; }   // 別の崖を拾った
+    if(r.type!==first.type){ reason='type_changed'; break; }
+    if(r.H<cur.H-1e-9){ reason='h_decreased'; break; }
+    cur=r; steps++; m=g.m;
+    if(!(r.detStatus==='short' && nearLand(r))){ reason=(r.detStatus==='short')?'not_at_cut':'resolved'; break; }   // 領域が切り口の手前で終わった
+  }
+  // qAtEnd0＝参考: 当初の指示『Qが端から2点以内』だけを条件にした場合に、この断面が延長の対象だったか
+  return Object.assign({}, cur, {ext:{tried:true, adopted:steps>0, reason, steps, m, H0:first.H, H1:cur.H, status0:first.detStatus, status1:cur.detStatus,
+                                      qAtEnd0:atLandEnd(first,first.qSi), foot0:{lat:first.foot.lat,lon:first.foot.lon}, crest0:{lat:first.crest.lat,lon:first.crest.lon}}});
+}
 async function generateBand(){
   if(siteLatLngs.length<3){alert('先に敷地を配置してください。');return;}
   const useRefLine = !!(REF_LINE.a && REF_LINE.b);   // 基準線が指定済みならそちらを優先（2026-08-22追加）
@@ -2441,25 +2510,23 @@ async function generateBand(){
   // 「がけの下端からの水平距離ががけの高さの2倍以内」）。以前は敷地が崖の上にある側（シアン）だけ上端から測っていた。
   // 返す foot/crest は検出に使ったsubのサンプルそのもの（崖下端／H算定の最高部）。断面を開いた時にチャートが
   // 帯と同じ崖を見せるために持たせる（showStripSection()・B2）。
-  const detectStripSide=(sub,intoSign)=>{
-    if(sub.length<5) return null;
-    const det=detectCore(sub);
-    if(!((det.status==='ok'||det.status==='short')&&det.baseK!=null)) return null;
-    const foot=sub[det.P[det.baseK].si], crest=sub[det.P[det.qK].si];
-    const H=crest.elev-foot.elev; if(H<=0) return null;
-    const outer=intoSign>0?sub[0]:sub[sub.length-1];        // 敷地から遠い端
-    const edge =intoSign>0?sub[sub.length-1]:sub[0];         // 敷地縁側の端
-    const type=(outer.elev>edge.elev)?'red':'cyan';          // 外側が高い→崖上(赤)/低い→崖下(シアン)
+  // 2026-10-09（B5）：崖の検出は refineStripCliff()（detectCore＋「30度線を超える領域が土地側の切り口まで続く(short)時は土地の内側へ延長して再判定」）。
+  // growSub(k)＝sub を土地の内側へ延ばす関数（growSubToLand）。両崖モードも単崖モードも同じこの1本を通る。
+  const detectStripSide=(sub,intoSign,growSub)=>{
+    const r=refineStripCliff(sub,intoSign,growSub);
+    if(!r) return null;
+    const {type,foot,crest,H}=r;
     const twoH=mul*H;
     const footEN=toEN(foot);
     const reach=toLL(footEN.e+intoSign*De*twoH, footEN.n+intoSign*Dn*twoH); // 崖下端から敷地内へ2H
-    return {type, base:{lat:foot.lat,lon:foot.lon}, reach, twoH, H, foot, crest, detStatus:det.status};
+    return {type, base:{lat:foot.lat,lon:foot.lon}, reach, twoH, H, foot, crest, detStatus:r.detStatus, ext:r.ext};
   };
   // detectStripSide()の結果を断面recの赤(rec.base...)／シアン(rec.cyan)へ書く。両崖モードと単崖モードで共通。
-  // detStatus＝detectCore()の判定結果('ok'|'short')。'short'＝崖の最高部が点列の端に達している（測線不足の警告用）
+  // detStatus＝detectCore()の判定結果('ok'|'short')。'short'＝崖の最高部が点列の端に達している（延長再判定をしても止まった時の警告用）
+  // ext＝延長再判定を試みた記録（B5。試みていなければ undefined。共有URL・保存データには入れない）
   const putStripSide=(rec,r)=>{ if(!r) return;
-    if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; rec.foot=r.foot; rec.crest=r.crest; rec.detStatus=r.detStatus; }
-    else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H,foot:r.foot,crest:r.crest,detStatus:r.detStatus}; }
+    if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; rec.foot=r.foot; rec.crest=r.crest; rec.detStatus=r.detStatus; rec.ext=r.ext; }
+    else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H,foot:r.foot,crest:r.crest,detStatus:r.detStatus,ext:r.ext}; }
   };
   /* ===== 両崖（崖上＋崖下）モード：敷地の両側で崖を検出し2本の2H帯を重ねる ===== */
   if(SITE.twoSided){
@@ -2481,7 +2548,9 @@ async function generateBand(){
         const rec={samples,startLL,endLL};
         const upSub=samples.filter(s=>(aStart+s.dist)<=aMin);  // 敷地の外側〜縁（一方）
         const dnSub=samples.filter(s=>(aStart+s.dist)>=aMax);  // 敷地の縁〜外側（他方）
-        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>putStripSide(rec,r));
+        // B5: 崖が敷地の内側へ続く時は土地の反対縁（固定bboxの反対側 aMax／aMin）まで延ばして判定し直す
+        [detectStripSide(upSub,+1,k=>growSubToLand(samples,upSub,+1,aStart,aMax,k)),
+         detectStripSide(dnSub,-1,k=>growSubToLand(samples,dnSub,-1,aStart,aMin,k))].forEach(r=>putStripSide(rec,r));
         if(!rec.base && !rec.cyan) rec.none=true;
         BAND_STRIPS.push(rec);
       }
@@ -2572,7 +2641,10 @@ async function generateBand(){
         const dnFull=samples.filter(s=>(aStart+s.dist)>=lint[1]-OVERLAP);   // 下側: 縁〜外（縁側が先頭）
         const upSub=trimAtValley(upFull,false);   // 谷底〜縁側だけ残す（谷の向こうの丘を捨てる）
         const dnSub=trimAtValley(dnFull,true);    // 縁側〜谷底だけ残す（川の対岸を捨てる）
-        [detectStripSide(upSub,+1), detectStripSide(dnSub,-1)].forEach(r=>putStripSide(rec,r));
+        // B5: 崖が敷地の内側へ続く（30度線を超える領域が土地側の切り口まで続いて short になった）時は、土地の反対縁（lint[1]／lint[0]）まで 10m ずつ延ばして判定し直す。
+        // 延ばすのは土地側の端だけ（谷底で切った外側の端はそのまま。再トリムしない）
+        [detectStripSide(upSub,+1,k=>growSubToLand(samples,upSub,+1,aStart,lint[1],k)),
+         detectStripSide(dnSub,-1,k=>growSubToLand(samples,dnSub,-1,aStart,lint[0],k))].forEach(r=>putStripSide(rec,r));
       }
       if(!rec.base && !rec.cyan) rec.none=true;
       BAND_STRIPS.push(rec);
@@ -2702,7 +2774,7 @@ function stripCliff(st){
   const cy  = (st.cyan&&st.cyan.foot&&st.cyan.crest) ? st.cyan : null;
   const use = red||cy;   // 赤・シアン両方ある断面（両崖モード）は赤を優先する
   if(!use) return null;
-  return {kind:(red?'red':'cyan'), both:!!(st.base&&st.cyan), foot:use.foot, crest:use.crest, status:use.detStatus||'ok'};
+  return {kind:(red?'red':'cyan'), both:!!(st.base&&st.cyan), foot:use.foot, crest:use.crest, status:use.detStatus||'ok', ext:use.ext||null};
 }
 function resolveStripCliffSamples(st){
   if(!st.samples||st.samples.length<2) return;
@@ -2760,7 +2832,9 @@ async function showStripSection(i){
   // 帯の崖を表示している時は、どちらの側（赤＝崖上側／シアン＝崖下側）の判定かを添える
   const scNote = !sc ? '' : (sc.both ? '（帯の崖上側（赤）の判定を表示。崖下側（シアン）にも帯あり）'
                                    : `（帯の${sc.kind==='red'?'崖上側（赤）':'崖下側（シアン）'}の判定を表示）`);
-  document.getElementById('secProg').textContent=`断面 #${i+1} ／ ${BAND_STRIPS.length}（←→キーで切替）${scNote}`;
+  // B5：崖が土地の内側へ続いていたので断面を延ばして判定し直した断面は、その旨とHの変化を添える（以前の表示とHが違う理由が画面で追える）
+  const extNote = (sc && sc.ext && sc.ext.adopted && sc.ext.H1>sc.ext.H0+0.05) ? `／土地の内側へ${sc.ext.m.toFixed(0)}m延ばして判定（H ${sc.ext.H0.toFixed(1)}→${sc.ext.H1.toFixed(1)}m）` : '';
+  document.getElementById('secProg').textContent=`断面 #${i+1} ／ ${BAND_STRIPS.length}（←→キーで切替）${scNote}${extNote}`;
 }
 /* 帯の1本分の座標列（共有URLと自動保存のL/L2の1要素）の書式。書き手は bandLine()、読み手は parseBandLine() の
    1組だけ（shareURL()・saveBandAuto()・buildSharedBand() はここを通る）。
@@ -4453,11 +4527,12 @@ function updateResults(){
     const d=H-autoDet.H;
     diffTxt = `　${autoModeText(false)}Hとの差 ${d>=0?'+':''}${d.toFixed(1)}m${Math.abs(d)>2?'（差が大きい：根拠を要確認）':''}`;
   }
-  // 崖の最高部が点列の端に達している時の警告。帯の断面（autoDet.fromBand）は土地の縁(＋3m)で切った点列で判定しているので、
-  // 「測線を延長」ではなく「崖が敷地の内側へさらに続く」旨を出す（函南は27/35断面がこれ＝帯のHは全区間判定より最大2.7m小さい）
+  // 崖の最高部が点列の端に達している時の警告。帯の断面（autoDet.fromBand）は土地の縁(＋3m)で切った点列で判定し、
+  // 崖が内側へ続くときは土地の反対縁まで延ばして判定し直す（B5・refineStripCliff）。それでも端に達している時だけここに来るので、
+  // 「測線を延長」ではなく「崖が敷地の内側へさらに続く」旨を出す
   const shortWarn = (cliffMode==='auto' && autoDet && autoDet.status==='short')
     ? (autoDet.fromBand
-        ? `<br><b style="color:var(--warn)">⚠ 崖が敷地の内側へさらに続く可能性</b>：帯は土地の縁（＋3m）で断面を切って崖を判定しており、崖上端／最高部がその切り口に達しています（Hを過小評価する恐れ。実際の2H範囲は帯より広い可能性）。`
+        ? `<br><b style="color:var(--warn)">⚠ 崖が敷地の内側へさらに続く可能性</b>：帯は土地の縁（＋3m）から内側へ、崖の最高部が見つかるまで（最大で土地の反対縁まで）断面を延ばして崖を判定しますが、崖上端／最高部がなお切り口に達している（または延ばすと別の崖を拾うため延長前の判定を使っている）ため、Hを過小評価する恐れがあります（実際の2H範囲は帯より広い可能性）。`
         : `<br><b style="color:var(--warn)">⚠ 測線不足の可能性</b>：崖上端／最高部が断面の端に達しています。測線を崖上側へ延長してください（Hを過小評価する恐れ）。`)
     : '';
   const isCliff = isCliffPair(c, ang);   // 判定式は isCliffPair() の1箇所（drawCliff()・confirmCliff()と同じ。ベタ書きしない）

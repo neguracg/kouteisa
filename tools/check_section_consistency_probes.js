@@ -27,14 +27,24 @@ async (site) => {
   out.bandResultText = document.getElementById('bandResult').innerText;
   out.bandResultHTML = document.getElementById('bandResult').innerHTML;
 
-  // 帯の側(赤/シアン)ごとの記録。foot/crest は B2 以降の実装でだけ存在する（無ければ null）
+  // 帯の側(赤/シアン)ごとの記録。foot/crest は B2 以降の実装でだけ存在する（無ければ null）。
+  // detStatus＝detectCore の判定('ok'|'short')、ext＝B5 の延長再判定の記録（試みていない／B5より前のコードでは null）
   const side = (o) => o ? {base:{lat:o.base.lat,lon:o.base.lon}, reach:{lat:o.reach.lat,lon:o.reach.lon},
-                           H:(o.H==null?null:o.H), twoH:(o.twoH==null?null:o.twoH), foot:ll(o.foot), crest:ll(o.crest)} : null;
-  const snap = (st,i) => ({i, red: st.base ? side({base:st.base,reach:st.reach,H:st.H,twoH:st.twoH,foot:st.foot,crest:st.crest}) : null,
+                           H:(o.H==null?null:o.H), twoH:(o.twoH==null?null:o.twoH), foot:ll(o.foot), crest:ll(o.crest),
+                           detStatus:(o.detStatus||null), ext:(o.ext||null)} : null;
+  const snap = (st,i) => ({i, red: st.base ? side({base:st.base,reach:st.reach,H:st.H,twoH:st.twoH,foot:st.foot,crest:st.crest,detStatus:st.detStatus,ext:st.ext}) : null,
                               cyan: st.cyan ? side(st.cyan) : null,
                               startLL:{lat:st.startLL.lat,lon:st.startLL.lon}, endLL:{lat:st.endLL.lat,lon:st.endLL.lon},
                               nSamples: st.samples ? st.samples.length : null});
   out.strips = BAND_STRIPS.map(snap);
+  // B5 の独立な突合: 帯が検出した各断面の『全区間』を detectCore にかけた結果（帯とは別の実装経路＝旧 showStripSection が使っていた判定）
+  out.fullDet = BAND_STRIPS.map((st,i) => {
+    if(!(st.base||st.cyan) || !st.samples) return null;
+    const det = detectCore(st.samples);
+    if(!((det.status==='ok'||det.status==='short') && det.baseK!=null)) return {i, status:det.status, H:null};
+    const foot = st.samples[det.P[det.baseK].si], crest = st.samples[det.P[det.qK].si];
+    return {i, status:det.status, H:crest.elev-foot.elev, foot:ll(foot), crest:ll(crest)};
+  });
 
   const chartState = () => {
     const c = getCliff();
@@ -146,6 +156,50 @@ async () => {
   cliffMode='manual'; autoDet={status:'ok'};    out.pairManualLow = isCliffPair(c, 29.9);
                                                 out.pairManualHigh = isCliffPair(c, 30.5);
   cliffMode = keep.cm; autoDet = keep.ad;
+  // B5: 土地側の切り口で崖が止まった時の延長再判定（refineStripCliff / growSubToLand）。合成の断面を本物の detectCore に通す
+  if(typeof refineStripCliff==='function' && typeof growSubToLand==='function'){
+    const lonPerM = 1/(111320*Math.cos(35*Math.PI/180));
+    const prof = (n, step, f) => [...Array(n).keys()].map(i => ({dist:i*step, elev:f(i*step), lat:35, lon:139+i*step*lonPerM}));
+    const slope = Math.tan(42*Math.PI/180);   // 42°（30°線を大きく超える急斜面）
+    const sum = r => r ? {H:r.H, status:r.detStatus, type:r.type, ext:r.ext||null, footMove:(r.ext ? haversine(r.foot, r.ext.foot0) : null)} : null;
+    // A: 低い所(0〜20m)→42°の斜面(20〜56m・高さ約32m)→平らな高台(56m〜)。土地側の切り口は 43m（斜面の途中）→ short、Qは切り口。
+    //    10mずつ延ばし、30度線を超える領域が終わる所(約76m→83mの回)で short が解消する
+    const A = prof(241, 0.5, d => d<=20 ? 0 : (d<=56 ? slope*(d-20) : slope*36));
+    const subA = A.filter(s => s.dist <= 43);
+    out.b5A = sum(refineStripCliff(subA, +1, k => growSubToLand(A, subA, +1, 0, 100, k)));
+    // B: 高台が無く斜面が土地の反対縁(70m)まで続く → 反対縁まで延ばし切って、それでも short（reason=limit）
+    const B = prof(241, 0.5, d => d<=20 ? 0 : slope*(d-20));
+    const subB = B.filter(s => s.dist <= 43);
+    out.b5B = sum(refineStripCliff(subB, +1, k => growSubToLand(B, subB, +1, 0, 70, k)));
+    // C1: 延ばすと斜面の先に深い窪みがあり、土地側の端が崖の外側より低くなって種別(赤/シアン)が変わる → 延長を採らず延長前の結果
+    const C1 = prof(241, 0.5, d => d<=20 ? 0 : (d<=50 ? slope*(d-20) : Math.max(-30, slope*30 - 11.4*(d-50))));
+    const subC1 = C1.filter(s => s.dist <= 43);
+    out.b5C1 = sum(refineStripCliff(subC1, +1, k => growSubToLand(C1, subC1, +1, 0, 100, k)));
+    // C2: 延ばすと、すぐ先に最初の崖(H約21m)より高い別の崖(45mの窪み底から約40m)があり、そちらを拾う（崖下端が動く）→ 延長を採らない
+    const C2 = prof(241, 0.5, d => d<=20 ? 0 : (d<=43 ? slope*(d-20) : (d<=45 ? 20.7-15.35*(d-43) : -10 + 5*(d-45))));
+    const subC2 = C2.filter(s => s.dist <= 43);
+    out.b5C2 = sum(refineStripCliff(subC2, +1, k => growSubToLand(C2, subC2, +1, 0, 100, k)));
+    // D: 高台の始まり(56m)を過ぎた70mまで sub に入っているが、30度線を超える領域は切り口まで続いている(short)。Qは端から離れている
+    //    ＝『Qが端から2点以内』だけを条件にすると見落とす型（函南の short 27本中20本がこれ）→ 延ばして判定し直す（領域が終わって解消・H は同じ）
+    const subD = A.filter(s => s.dist <= 70);
+    out.b5D = sum(refineStripCliff(subD, +1, k => growSubToLand(A, subD, +1, 0, 100, k)));
+    // E: 延長の手段を渡さない（growSub なし）→ 延長しない（ext なし）
+    out.b5E = sum(refineStripCliff(subA, +1, null));
+    // F: A の左右反転（土地が小さい a の側＝下側の sub, intoSign=-1。土地の反対縁は a=20）
+    const F = prof(241, 0.5, d => A[240 - Math.round(d/0.5)].elev);
+    const subF = F.filter(s => s.dist >= 120-43);
+    out.b5F = sum(refineStripCliff(subF, -1, k => growSubToLand(F, subF, -1, 0, 20, k)));
+    // growSubToLand 単体
+    const g1 = growSubToLand(A, subA, +1, 0, 100, 1), g2 = growSubToLand(A, subA, +1, 0, 100, 2), gLim = growSubToLand(A, subA, +1, 0, 45, 1);
+    const gNone = growSubToLand(A, subA, +1, 0, 43, 1), gDn = growSubToLand(F, subF, -1, 0, 20, 1), gEmpty = growSubToLand(A, [], +1, 0, 100, 1);
+    // 限界(45m)まで k=1 で延ばし切った後の k=2 は null（返し続けると呼び出し側が止まらない＝実際に無限ループを起こした）。下側 sub も同じ
+    const gLim2 = growSubToLand(A, subA, +1, 0, 45, 2), gDnLim1 = growSubToLand(F, subF, -1, 0, 75, 1), gDnLim2 = growSubToLand(F, subF, -1, 0, 75, 2);
+    out.b5Grow = {subLen:subA.length, g1Len:g1.sub.length, g1Last:g1.sub[g1.sub.length-1].dist, g1M:g1.m, g2Last:g2.sub[g2.sub.length-1].dist, g2M:g2.m,
+                  limLast:gLim.sub[gLim.sub.length-1].dist, limM:gLim.m, limNext:gLim2===null, dnLimFirst:gDnLim1.sub[0].dist, dnLimM:gDnLim1.m, dnLimNext:gDnLim2===null,
+                  none:gNone===null, empty:gEmpty===null,
+                  dnFirst:gDn.sub[0].dist, dnM:gDn.m, dnLen:gDn.sub.length, subFLen:subF.length,
+                  sorted:g2.sub.every((s,i)=>i===0 || s.dist>g2.sub[i-1].dist) && gDn.sub.every((s,i)=>i===0 || s.dist>gDn.sub[i-1].dist)};
+  }
   return out;
 }
 

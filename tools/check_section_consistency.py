@@ -11,13 +11,18 @@
             B3  その崖が isCliffPair() で「がけ該当」になり、地図に2H到達点が出る。
             保存呼び出し(loadBandAuto＝共有URL復元と同じ buildSharedBand 経路)でも同じ。
             旧4要素の共有URL(#d=)でも帯が従来どおり描かれる（互換）。
+  単位2a B5 崖の最高部が土地側の切り口で止まった(short)断面は、土地の内側へ10mずつ延長して再判定する。
+            延長を採用した断面は 崖下端不変(<0.01m)・H が延長前以上・twoH＝倍率×H・reach が延長後の理論点と一致。
+            全区間 detectCore の H との独立な突合、延長再判定の自己テスト（合成断面）、detectCore() の呼び出し元の静的検査。
+            --pre-b5-dir を渡すと、B5より前のコードの dump と比べて short の本数・使用可面積・延長しなかった断面の不変を確かめる。
   単位2 B1  （未実装・後続の作業単位で check_b1_two_h_side を足す。dump には chart.end2H / d2 を既に入れてある）
 
 使い方:
   python tools/check_section_consistency.py                       # 函南(hannan)を全検査
-  python tools/check_section_consistency.py --site hannan --site hirai
+  python tools/check_section_consistency.py --site hannan --site hirai --units 0,1,2a,2
   python tools/check_section_consistency.py --dump-dir D          # 計測値を D/<site>.json に保存
-  python tools/check_section_consistency.py --baseline-dir D      # 修正前の dump と比べる(単位0)
+  python tools/check_section_consistency.py --baseline-dir D      # B4より前の dump と比べる(単位0)
+  python tools/check_section_consistency.py --pre-b5-dir D        # B5より前の dump と比べる(単位2a)
   python tools/check_section_consistency.py --from-dump-dir D     # ブラウザを使わず保存済み dump を再検査
 
 1件でも落ちたら exit 1 で、検査名・件数・断面番号を出す。
@@ -42,6 +47,8 @@ TOL_RESTORE_POS_M = 0.6  # 復元: 最近傍サンプルへの吸着で許され
 # 変わるので、H は生成時と一致しない（函南で最大0.7m・平井シアンで0.6m）。粗い誤吸着(数m)を見つけるための緩い上限で、位置の検査が本体
 TOL_RESTORE_H = 1.5
 TOL_VEC_M = 0.01         # 修正前後の比較: 2Hベクトル／赤の reach の不変性
+TOL_FOOT_M = 0.01        # 単位2a: 延長を採用した断面の崖下端は延長前と同じ点
+TOL_FULL_H_M = 0.5       # 単位2a: 延長後の H は『その断面の全区間を detectCore にかけた H』を超えない（独立な突合。0.5m＝平滑化の差）
 
 
 def free_port():
@@ -495,13 +502,172 @@ def check_static_single_owner(rep, root):
               f"検出 {[(f, n) for n, f in hits]}")
 
 
-def run_checks(d, baseline, rep, units):
+def _median(xs):
+    xs = sorted(xs); n = len(xs)
+    return None if not n else (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2)
+
+
+def check_b5(rep, d, pre):
+    """単位2a（B5）: 30度線を超える領域が土地側の切り口まで続いて崖の最高部が見つからない(short)断面は、土地の内側へ延長して再判定する。
+    自己完結の検査（ext の記録と帯の値の整合・全区間 detectCore との独立な突合）＋ pre（修正前の dump）があれば修正前後の比較。"""
+    from collections import Counter
+    rep.say("== 単位2a (B5): 土地側の切り口で崖が止まった断面は土地の内側へ延長して再判定 ==")
+    mul, cen = d["mul"], d["siteCentroid"]
+    rows = [(s["i"], k, sd, s) for s in d["strips"] for k, sd in sides_of(s)]
+    if not rows:
+        rep.say("  検出なし"); return
+    full = {f["i"]: f for f in (d.get("fullDet") or []) if f}
+    tried = [r for r in rows if r[2].get("ext")]
+    adopted = [r for r in tried if r[2]["ext"]["adopted"]]
+    short = [r for r in rows if r[2].get("detStatus") == "short"]
+    rep.say(f"  検出 {len(rows)}本 / short {len(short)}本 / 延長を試みた {len(tried)}本（採用 {len(adopted)}本） 理由={dict(Counter(r[2]['ext']['reason'] for r in tried))}")
+    if tried:
+        qn = sum(1 for r in tried if r[2]["ext"].get("qAtEnd0"))
+        rep.say(f"    延長の対象 {len(tried)}本のうち、Qが土地側の端から2点以内だった本数＝{qn}本"
+                f"（当初の指示『Qが端から2点以内』だけを条件にすると延長の対象はこの{qn}本。残り{len(tried) - qn}本は30度線を超える領域が切り口まで続いているがQは数点手前）")
+    if short:
+        why = {}
+        for i, k, sd, _ in short:
+            why.setdefault(sd["ext"]["reason"] if sd.get("ext") else "試行せず(30度線を超える領域の終端が土地側の端に無い＝赤側の外側の端など)", []).append(i)
+        for w, ids in why.items():
+            rep.say(f"    short が残った理由 {w}: {len(ids)}本 断面={ids}")
+    # --- 自己完結の検査（ext＝延長前の記録と、帯が持つ延長後の値の整合） ---
+    key = lambda r: (r[0], r[1])
+    rep.check(f"延長を採用した断面: 崖下端が延長前と同じ点(<{TOL_FOOT_M}m)", len(adopted),
+              [key(r) for r in adopted if hv(r[2]["foot"], r[2]["ext"]["foot0"]) >= TOL_FOOT_M],
+              f"max={max((hv(r[2]['foot'], r[2]['ext']['foot0']) for r in adopted), default=0):.4f}m")
+    rep.check("延長を採用した断面: H が延長前(H0)以上", len(adopted), [key(r) for r in adopted if r[2]["H"] < r[2]["ext"]["H0"] - 1e-9],
+              f"H増加 中央={_median([r[2]['H'] - r[2]['ext']['H0'] for r in adopted]) or 0:+.2f}m 最大={max((r[2]['H'] - r[2]['ext']['H0'] for r in adopted), default=0):+.2f}m")
+    rep.check("延長を採用した断面: 帯の H が記録(H1)・crest-foot の標高差と一致", len(adopted),
+              [key(r) for r in adopted if abs(r[2]["H"] - r[2]["ext"]["H1"]) > 1e-9 or abs(r[2]["H"] - (r[2]["crest"]["elev"] - r[2]["foot"]["elev"])) > TOL_H])
+    keep = [r for r in tried if not r[2]["ext"]["adopted"]]
+    rep.check("延長を試みて採らなかった断面: H・崖下端・崖上端が延長前のまま", len(keep),
+              [key(r) for r in keep if abs(r[2]["H"] - r[2]["ext"]["H0"]) > 1e-9 or hv(r[2]["foot"], r[2]["ext"]["foot0"]) >= TOL_FOOT_M
+               or hv(r[2]["crest"], r[2]["ext"]["crest0"]) >= TOL_FOOT_M])
+    rep.check("全断面: twoH = 倍率×H（延長後のH）", len(rows), [key(r) for r in rows if abs(r[2]["twoH"] - mul * r[2]["H"]) > 1e-6])
+    bad_reach = []
+    for i, k, sd, st in adopted:
+        g = theoretical_reach(st, sd, mul, cen)
+        if g[0] >= TOL_REACH_M: bad_reach.append((i, k, round(g[0], 2)))
+    rep.check(f"延長を採用した断面: reach が『崖下端から土地側へ 倍率×延長後のH』の理論点と<{TOL_REACH_M}m", len(adopted), bad_reach)
+    # --- 独立な突合: その断面の『全区間』を detectCore にかけた H（旧 showStripSection が使っていた判定。帯とは別の経路） ---
+    gaps, other, over = [], 0, []
+    for i, k, sd, _ in adopted:
+        f = full.get(i)
+        if not f or f.get("H") is None: continue
+        if hv(f["foot"], sd["foot"]) > 1.0: other += 1; continue   # 全区間の判定は別の崖を選んでいる＝この突合の対象外
+        gaps.append((f["H"] - sd["H"], f["H"] - sd["ext"]["H0"], i))
+        if sd["H"] > f["H"] + TOL_FULL_H_M: over.append((i, k, round(sd["H"] - f["H"], 2)))
+    rep.check(f"延長後の H が、その断面の全区間 detectCore の H を超えない(+{TOL_FULL_H_M}mまで)", len(gaps), over,
+              f"全区間判定が別の崖を選んだ{other}本は除外" if other else "")
+    if gaps:
+        a, b = sorted(g[0] for g in gaps), sorted(g[1] for g in gaps)
+        rep.say(f"    全区間H − 帯のH の分布（正＝帯のほうがまだ低い）: 延長前 中央値={_median(b):+.2f}m 最大={b[-1]:+.2f}m → 延長後 中央値={_median(a):+.2f}m 最大={a[-1]:+.2f}m 最小={a[0]:+.2f}m（{len(gaps)}本）")
+    # --- 修正前(pre)との比較 ---
+    ua = parse_usable(d.get("bandResultText"))
+    if not pre:
+        rep.say(f"  セル集計『使用可』: {'集計なし' if ua is None else f'{ua} ㎡'}（--pre-b5-dir 未指定のため修正前との比較なし）"); return
+    pr = {(s["i"], k): sd for s in pre["strips"] for k, sd in sides_of(s)}
+    rep.check("修正前と同じ断面・同じ色で検出されている", max(len(pr), len(rows)), sorted(set(pr) ^ {key(r) for r in rows}, key=str))
+    rows2 = [r for r in rows if key(r) in pr]
+    same = lambda a, b: hv(a["reach"], b["reach"]) < TOL_VEC_M and hv(a["base"], b["base"]) < TOL_VEC_M and hv(a["crest"], b["crest"]) < TOL_VEC_M and abs(a["H"] - b["H"]) < 1e-9
+    rest = [r for r in rows2 if not (r[2].get("ext") and r[2]["ext"]["adopted"])]
+    rep.check(f"延長しなかった断面は修正前と同じ(reach/base/crest/H <{TOL_VEC_M}m)", len(rest), [key(r) for r in rest if not same(r[2], pr[key(r)])])
+    rep.check("延長を採用した断面: 修正前(実測)の H・崖下端が、延長前の記録(H0/foot0)と一致", len(adopted),
+              [key(r) for r in adopted if key(r) in pr and (abs(pr[key(r)]["H"] - r[2]["ext"]["H0"]) > 1e-9 or hv(pr[key(r)]["foot"], r[2]["foot"]) >= TOL_FOOT_M)])
+    sb = sum(1 for sd in pr.values() if sd.get("detStatus") == "short")
+    rep.say(f"  short の断面: 修正前 {sb}本 → 修正後 {len(short)}本")
+    if sb: rep.check("short の断面が修正前より減る", 1, [] if len(short) < sb else [f"{sb}→{len(short)}"])
+    ub = parse_usable(pre.get("bandResultText"))
+    if ub is None or ua is None:
+        rep.say("  セル集計『使用可』: 帯が成立しない(検出が各色2本未満)ため集計なし")
+    else:
+        rep.say(f"  セル集計『使用可』: 修正前 {ub} ㎡ → 修正後 {ua} ㎡（{ua - ub:+d} ㎡。安全側＝2H範囲が広がるので減るはず）")
+        rep.check("延長を採用した物件で『使用可』面積が修正前より減る(増えない)", 1, [] if (ua < ub if adopted else ua <= ub) else [f"{ub}→{ua}"])
+
+
+def check_b5_unit(rep, d):
+    """B5 の純関数（refineStripCliff / growSubToLand）の自己テスト。合成の断面を本物の detectCore に通した結果。"""
+    rep.say("== 単位2a: 延長再判定の自己テスト（合成断面） ==")
+    u = d.get("unitTests")
+    if not u or "b5A" not in u:
+        rep.say("  関数が無い(B5より前のコード)ため対象外"); return
+    A, B, C1, C2, D, E, F, G = (u[k] for k in ("b5A", "b5B", "b5C1", "b5C2", "b5D", "b5E", "b5F", "b5Grow"))
+    ext = lambda x: x.get("ext") or {}
+    near = lambda a, b, t=0.01: a is not None and abs(a - b) < t
+    cases = [
+        ("A: 土地側の切り口(43m)でQが止まる42°の斜面→10mずつ延ばし、領域が終わる所(83m)で解消（H 20.71→32.41m・崖下端不変・steps=4・reason=resolved・status=ok）",
+         ext(A).get("adopted") and ext(A)["steps"] == 4 and ext(A)["reason"] == "resolved" and A["status"] == "ok" and ext(A)["qAtEnd0"] and A["footMove"] < TOL_FOOT_M
+         and near(ext(A)["H0"], 20.709) and near(A["H"], 32.414)),
+        ("B: 高台が無く斜面が土地の反対縁(70m)まで続く→反対縁まで3回延ばし切る（reason=limit・延長27m・H 45.02m）",
+         ext(B).get("adopted") and ext(B)["steps"] == 3 and ext(B)["reason"] == "limit" and near(ext(B)["m"], 27) and near(B["H"], 45.02)),
+        ("C1: 延ばすと土地側の端が崖の外側より低くなり種別(赤/シアン)が変わる→採らず延長前のまま（reason=type_changed）",
+         not ext(C1).get("adopted") and ext(C1)["reason"] == "type_changed" and near(C1["H"], 20.709)),
+        ("C2: 延ばすとすぐ先の別の崖(H約40m)が最高になり崖下端が動く→採らず延長前のまま（reason=foot_moved）",
+         not ext(C2).get("adopted") and ext(C2)["reason"] == "foot_moved" and near(C2["H"], 20.709)),
+        ("D: Qは端から離れている(高台の始まり)が30度線を超える領域は切り口まで続いている→延ばして判定し直す（領域が終わって short 解消・H は同じ32.41m・qAtEnd0=false＝Qだけで絞ると見落とす型）",
+         ext(D).get("adopted") and ext(D)["qAtEnd0"] is False and ext(D)["reason"] == "resolved" and D["status"] == "ok" and near(D["H"], ext(D)["H0"], 1e-9) and near(D["H"], 32.414)),
+        ("E: 延長の手段(growSub)を渡さない→延長しない（ext なし・H 20.71m のまま）", E["ext"] is None and near(E["H"], 20.709)),
+        ("F: Aの左右反転（土地が小さい a の側＝下側 sub）→ A と同じ結果（steps=4・H 32.41m・崖下端不変）",
+         ext(F).get("adopted") and ext(F)["steps"] == 4 and near(F["H"], A["H"], 1e-6) and F["footMove"] < TOL_FOOT_M),
+        ("growSubToLand: 上側は末尾に10mずつ(43→53→63m)・下側は先頭に10mずつ(77→67m)・点は昇順で重複なし",
+         G["g1Last"] == 53 and G["g1M"] == 10 and G["g2Last"] == 63 and G["g2M"] == 20 and G["dnFirst"] == 67 and G["dnM"] == 10 and G["g1Len"] == G["subLen"] + 20 and G["dnLen"] == G["subFLen"] + 20 and G["sorted"]),
+        ("growSubToLand: 限界(45m／下側75m)で打ち切り、限界に達した次の回は null（返し続けると呼び出し側が止まらない）",
+         G["limLast"] == 45 and G["limM"] == 2 and G["limNext"] and G["dnLimFirst"] == 75 and G["dnLimM"] == 2 and G["dnLimNext"]),
+        ("growSubToLand: 最初から限界に達している／sub が空 → null", G["none"] and G["empty"]),
+    ]
+    rep.check("延長再判定の自己テスト（採否・ガード・限界・左右反転）", len(cases), [name for name, ok in cases if not ok])
+
+
+def scan_calls(root, name):
+    """index.html のコード（コメントを除く）で `name(` を呼んでいる行を、その行を含むトップレベル関数名つきで返す [(行番号, 関数名)]。"""
+    import re
+    func, hits, in_block = None, [], False
+    pat = re.compile(r"(?<![\w.])" + re.escape(name) + r"\s*\(")
+    for no, line in enumerate(open(os.path.join(root, "index.html"), encoding="utf-8").read().splitlines(), 1):
+        m = re.match(r"(?:async\s+)?function\s+(\w+)\s*\(", line)
+        if m: func = m.group(1)
+        code, i = "", 0
+        while i < len(line):                      # /* */ と // のコメントを除いたコード部分だけを見る
+            if in_block:
+                j = line.find("*/", i)
+                if j < 0: i = len(line)
+                else: in_block, i = False, j + 2
+            elif line.startswith("/*", i): in_block, i = True, i + 2
+            elif line.startswith("//", i) and line[:i].count("'") % 2 == 0 and line[:i].count('"') % 2 == 0 and line[:i].count("`") % 2 == 0: break
+            else: code, i = code + line[i], i + 1
+        if pat.search(code) and not (m and m.group(1) == name):
+            hits.append((no, func))
+    return hits
+
+
+def check_static_detectcore(rep, root):
+    """B5 の漏れ検出: 崖を求める detectCore() を直接呼ぶ関数は detectStripCliff（帯の片側）と detectCliff（単一断面）だけ。
+    帯の崖は detectStripCliff() を refineStripCliff() だけが呼ぶ（＝土地側の切り口で止まった時の延長再判定を通らずに、
+    sub を切って detectCore() に直接渡す経路が増えたら落ちる）。"""
+    rep.say("== 静的検査(B5): detectCore() の呼び出し元 ==")
+    a = scan_calls(root, "detectCore")
+    rep.check("detectCore() を呼ぶ関数が detectStripCliff / detectCliff だけ", max(1, len(a)), [f"{f or '(関数外)'}:{n}行" for n, f in a if f not in ("detectStripCliff", "detectCliff")],
+              f"検出 {[(f, n) for n, f in a]}")
+    b = scan_calls(root, "detectStripCliff")
+    rep.check("detectStripCliff() を呼ぶ関数が refineStripCliff だけ", max(1, len(b)), [f"{f or '(関数外)'}:{n}行" for n, f in b if f != "refineStripCliff"],
+              f"検出 {[(f, n) for n, f in b]}")
+
+
+def run_checks(d, baseline, rep, units, pre=None):
     rep.say(f"##### 物件 {d['site']}: 帯{len(d['strips'])}断面中 赤{sum(1 for s in d['strips'] if s.get('red'))}本・シアン{sum(1 for s in d['strips'] if s.get('cyan'))}本"
             f"（生成 {d.get('genSec', 0):.0f}秒）  {d.get('bandProg')}")
     if "0" in units:
         check_b4(rep, d, baseline)
-    if "1" not in units:
-        return
+    if "1" in units:
+        check_unit1(rep, d)
+    if "2a" in units:
+        check_b5(rep, d, pre)
+        check_b5_unit(rep, d)
+
+
+def check_unit1(rep, d):
+    """単位1（B2・B3）: 帯の断面を開いたチャートが帯の崖をそのまま見せる／共有URL互換／操作／純関数の自己テスト。"""
     # ---- 生成直後(fresh) ----
     rows = []
     for f in d["fresh"]:
@@ -539,8 +705,6 @@ def run_checks(d, baseline, rep, units):
     check_url_synthetic(rep, d)
     check_ui_flows(rep, d)
     check_unit_tests(rep, d)
-    # 単位2（B1）: 後続の作業単位でここに check_b1_two_h_side(rep, d) を足す
-    #   fresh[].chart.end2H / d2 と strips[].cyan.reach|red.reach を比べて『強調側の2H点が帯の reach と同じ側・0.5m以内』を見る
 
 
 def main():
@@ -548,9 +712,10 @@ def main():
     ap.add_argument("--root", default=DEFAULT_ROOT, help="index.html のあるフォルダ（既定: このスクリプトの親）")
     ap.add_argument("--site", action="append", help="物件ID（複数可。既定 hannan）")
     ap.add_argument("--dump-dir", help="計測値を <dir>/<site>.json に保存")
-    ap.add_argument("--baseline-dir", help="修正前の dump (<dir>/<site>.json) と比べる")
+    ap.add_argument("--baseline-dir", help="B4より前の dump (<dir>/<site>.json) と比べる（単位0）")
+    ap.add_argument("--pre-b5-dir", help="B5より前のコードの dump (<dir>/<site>.json) と比べる（単位2a。--baseline-dir とは別物）")
     ap.add_argument("--from-dump-dir", help="ブラウザを使わず <dir>/<site>.json を再検査")
-    ap.add_argument("--units", default="0,1", help="検査する作業単位（カンマ区切り。既定 0,1）。単位0のコミット時点では --units 0")
+    ap.add_argument("--units", default="0,1", help="検査する作業単位（カンマ区切り。既定 0,1。例: 0,1,2a,2）")
     args = ap.parse_args()
     sites = args.site or ["hannan"]
     units = set(u.strip() for u in args.units.split(","))
@@ -580,10 +745,17 @@ def main():
                 else: rep.say(f"(baseline なし: {bp})")
             if d.get("console") or d.get("dialogs"):
                 rep.say(f"  console/dialog: {d.get('console')} {d.get('dialogs')}")
-            run_checks(d, base, rep, units)
+            pre = None
+            if args.pre_b5_dir:
+                pp = os.path.join(args.pre_b5_dir, f"{site}.json")
+                if os.path.exists(pp): pre = json.load(open(pp, encoding="utf-8"))
+                else: rep.say(f"(pre-b5 なし: {pp})")
+            run_checks(d, base, rep, units, pre)
             rep.say()
         if "1" in units:
             check_static_single_owner(rep, args.root)
+        if "2a" in units:
+            check_static_detectcore(rep, args.root)
     finally:
         if srv: srv.kill()
     if rep.fails:
