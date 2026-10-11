@@ -286,21 +286,35 @@ def check_b4(rep, d, baseline):
                 mx = max((hv(s["red"]["reach"], b["red"]["reach"]) for i, s, b in rows), default=0)
                 rep.check(f"red: reach/base が修正前と不変(<{TOL_VEC_M}m)", len(rows), bad, f"max差={mx:.4f}m")
             else:
-                bad_vec, moves = [], []
+                # B5（単位2a）で崖の最高部を土地の内側へ延ばして H を大きくした断面（ext.adopted）は、修正前(B4前)と H が違うのが正しい。
+                # その断面は『延長前の H(ext.H0) が修正前と同じ・2H の向きが修正前と同じ』に読み替える（長さ＝倍率×延長後のH は単位2aの検査が見る）。
+                # 延長しなかった断面は従来どおり H・2Hベクトルとも不変。
+                ext_of = lambda sd: bool(sd.get("ext") and sd["ext"].get("adopted"))
+                bad_vec, moves, n_ext = [], [], 0
                 for i, s, b in rows:
                     o = b["cyan"]["base"]
                     nb, nr = to_en(s["cyan"]["base"], o), to_en(s["cyan"]["reach"], o)
                     ob, orr = (0.0, 0.0), to_en(b["cyan"]["reach"], o)
                     v_new = (nr[0] - nb[0], nr[1] - nb[1]); v_old = (orr[0] - ob[0], orr[1] - ob[1])
-                    dv = math.hypot(v_new[0] - v_old[0], v_new[1] - v_old[1])
+                    if ext_of(s["cyan"]):
+                        n_ext += 1
+                        lo_ = math.hypot(*v_old) or 1.0
+                        dv = abs(v_new[0] * v_old[1] - v_new[1] * v_old[0]) / lo_      # 向きのずれ（修正前の2H方向に直交する成分）
+                    else:
+                        dv = math.hypot(v_new[0] - v_old[0], v_new[1] - v_old[1])
                     if dv >= TOL_VEC_M: bad_vec.append((i, round(dv, 3)))
                     moves.append(hv(s["cyan"]["base"], b["cyan"]["base"]))
-                rep.check(f"cyan: 2Hベクトル(base→reach)が修正前と不変(<{TOL_VEC_M}m)＝帯が外側へ平行移動しただけ", len(rows), bad_vec)
+                rep.check(f"cyan: 2Hベクトル(base→reach)が修正前と不変(<{TOL_VEC_M}m)＝帯が外側へ平行移動しただけ", len(rows), bad_vec,
+                          f"（B5で延長した{n_ext}本は向きだけ比べる）" if n_ext else "")
                 if moves:
                     ms = sorted(moves)
                     rep.say(f"    base の移動量（修正前の上端→崖下端の水平距離）: min={ms[0]:.1f}m 中央={ms[len(ms)//2]:.1f}m max={ms[-1]:.1f}m")
-                hb = [(i, b["cyan"]["H"], s["cyan"]["H"]) for i, s, b in rows if abs((s["cyan"]["H"] or 0) - (b["cyan"]["H"] or 0)) > 1e-6]
-                rep.check("cyan: H が修正前と不変", len(rows), [x[0] for x in hb])
+                hb = []
+                for i, s, b in rows:
+                    h_now = (s["cyan"]["ext"]["H0"] if ext_of(s["cyan"]) else s["cyan"]["H"]) or 0
+                    if abs(h_now - (b["cyan"]["H"] or 0)) > 1e-6: hb.append((i, b["cyan"]["H"], s["cyan"]["H"]))
+                rep.check("cyan: H が修正前と不変", len(rows), [x[0] for x in hb],
+                          f"（B5で延長した{n_ext}本は延長前の H(ext.H0) を比べる）" if n_ext else "")
         ub, ua = parse_usable(baseline.get("bandResultText")), parse_usable(d.get("bandResultText"))
         if ub is None or ua is None:
             rep.say("  セル集計『使用可』: 帯が成立しない(検出が各色2本未満)ため集計なし")
