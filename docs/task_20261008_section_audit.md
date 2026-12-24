@@ -1,5 +1,7 @@
 # 指示書: 断面図まわりの監査所見の修正（app-audit 2026-10-08・断面図重点）
 
+> ✅ 完了・封印（2026-10-11 実装、2026-12-24 に main へ統合・公開）。帯と断面図の作りは 2026-12-24 の作り替え（`docs/task_20261224_cliff_core.md`）で置き換わった。
+
 作業場所: **worktree `C:\Claude\52_kouteisa\.claude\worktrees\audit-section`**（ブランチ `worktree-audit-section`）。
 本体 `C:\Claude\52_kouteisa` 直下と、別worktree `kadai-635-elevcache` には**一切書かない**。
 `joukan_20260822.html` は**絶対に触らない**（凍結版）。本体 main へのマージ・push はしない（オーケストレータがやる）。
