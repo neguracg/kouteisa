@@ -579,7 +579,7 @@
 <script src="js/dem.js?v=b9c1b5be"></script>
 <script src="js/cliff-core.js?v=80a7ec60"></script>
 <script src="js/cliff-band-calc.js?v=e50e782e"></script>
-<script src="js/cliff-band.js?v=af528924"></script>
+<script src="js/cliff-band.js?v=032a7d0b"></script>
 <script>
 /* ====== 配色（地図・断面図で共通） ====== */
 const COL = { start:"#19c37d", end:"#e879f9", top:"#ffb020", bottom:"#38bdf8", site:"#2ecc71" };
@@ -1847,7 +1847,7 @@ function drawSiteRefs(){
 // タブでも・平坦度グリッド未取得でも見える）。redrawSitePolygon()（敷地描画の経路）とdrawFlat()の
 // 両方から呼ばれるが、毎回clearLayers()してから描くので二重描画にはならない。
 function drawSubAreaDE(){
-  subAreaLayer.clearLayers();
+  subAreaLayer.clearLayers(); dropBandIfLandMoved();   // 敷地・D/Eの移動はどの操作もここを通る
   // D/Eも「同じ敷地」という指摘を受け、特別な独自配色（従来はオレンジ）をやめ、ABCと同じ見た目にする：
   // 平坦度計算前＝敷地本体と同じ緑（区切りが見えるよう破線＋軽い塗り）、計算後＝ABC/XYと全く同じ紫破線。
   const isCalc = !!FLAT_GRID;
