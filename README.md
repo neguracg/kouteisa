@@ -7,6 +7,9 @@
 
 ## 構成と試験
 
-- `js/dem.js`（標高タイル）・`js/cliff-core.js`（断面の崖の検出）を `index.html` が読み込む。
+- `js/dem.js`（標高タイル）・`js/cliff-core.js`（断面の崖の検出）・`js/cliff-band-calc.js`（2H影響帯の計算）・`js/cliff-band.js`（帯の画面）を `index.html` が読み込む。
 - 崖の検出の試験: `node --test`
-- 標高タイルと標高APIの同値確認: `python tools/check_dem.py`（Python の Playwright と Chrome が要る）
+- 標高タイルと標高APIの同値確認: `python tools/check_dem.py`
+- 崖判定・帯・物件の受入検査（実アプリ・ヘッドレスChrome）: `python tools/check_negura_cliff.py`（全部を並列。観点は `--part`、物件は `--site`）
+- 平坦度の標高キャッシュ: `python tools/check_flat_cache.py`
+- `python` の検査は Python の Playwright と Chrome が要る。

@@ -17,7 +17,7 @@ const BandCalc=(()=>{
   const FOOT_LINE_ORTH=4.5;// 下端の線に使う崖: 崖に直角な向きに近いものだけ（全方位で線が何重にもならないように）
   const rad=d=>d*Math.PI/180;
 
-  // 土地の座標系: 敷地の頂点の平均を原点にした東・北メートル
+  // 土地の座標系: 敷地の頂点の平均を原点にした東・北メートル。polys の先頭が敷地、残りが隣接筆
   function frame(siteLL, deLLs){
     const lat0=siteLL.reduce((s,p)=>s+p.lat,0)/siteLL.length, lon0=siteLL.reduce((s,p)=>s+p.lon,0)/siteLL.length;
     const mLat=111320, mLon=111320*Math.cos(rad(lat0));
@@ -108,8 +108,10 @@ const BandCalc=(()=>{
   }
 
   /* 面積: 0.5mのマスに、崖1本ごとの台形（下端側の半幅0.6m、2H点側は向きの刻みの半分だけ広がる）を赤・シアン別に塗る。
-     1本を線で塗ると向きと向きの間が扇の骨のように空く。戻り val: 0=土地の外 1=使える 2=赤 3=シアン 4=両方（行は南から） */
-  function paint(fr,cliffs,mul,halfDeg){
+     1本を線で塗ると向きと向きの間が扇の骨のように空く。戻り val: 0=土地の外 1=使える 2=赤 3=シアン 4=両方（行は南から）。
+     面積は敷地と隣接筆を分けて数え（敷地の数字に隣の土地を混ぜない）、土地ごとに「実面積÷その土地のマス数」を
+     1マスの面積にする（境界のマスの数え落としで合計が土地の面積とずれないように）。landM2=[敷地の実面積, 隣接筆の実面積] */
+  function paint(fr,cliffs,mul,halfDeg,landM2){
     const all=fr.polys.flat();
     const e0=Math.floor(Math.min(...all.map(p=>p.e)))-1, n0=Math.floor(Math.min(...all.map(p=>p.n)))-1;
     const W=Math.ceil((Math.max(...all.map(p=>p.e))+1-e0)/CELL), H=Math.ceil((Math.max(...all.map(p=>p.n))+1-n0)/CELL);
@@ -120,8 +122,8 @@ const BandCalc=(()=>{
     };
     const X=e=>(e-e0)/CELL, Y=n=>H-(n-n0)/CELL;
     const fill=(g,pts)=>{ g.beginPath(); pts.forEach(([e,n],i)=>i ? g.lineTo(X(e),Y(n)) : g.moveTo(X(e),Y(n))); g.closePath(); g.fill(); };
-    const land=layer(), red=layer(), cyan=layer();
-    fr.polys.forEach(p=>fill(land,p.map(v=>[v.e,v.n])));
+    const land=layer(), own=layer(), other=layer(), red=layer(), cyan=layer();
+    fr.polys.forEach((p,i)=>{ const pts=p.map(v=>[v.e,v.n]); fill(land,pts); fill(i?other:own,pts); });
     const tan=Math.tan(rad(halfDeg));
     cliffs.forEach(c=>{
       const L=mul*c.H, w1=HALF_W+L*tan, ve=-c.un, vn=c.ue;   // (ve,vn)=断面に直角
@@ -131,17 +133,22 @@ const BandCalc=(()=>{
       });
     });
     const read=g=>g.getImageData(0,0,W,H).data;
-    const dl=read(land), dr=read(red), dc=read(cyan);
-    const val=new Uint8Array(W*H), count=[0,0,0,0,0];
+    const dl=read(land), ds=read(own), dn=read(other), dr=read(red), dc=read(cyan);
+    const val=new Uint8Array(W*H), count=[[0,0,0,0,0],[0,0,0,0,0]];   // [敷地, 隣接筆][値]
     for(let y=0;y<H;y++) for(let x=0;x<W;x++){
       const k=(y*W+x)*4+3;
       if(dl[k]<128) continue;
       const v=dr[k]>=128 ? (dc[k]>=128?4:2) : (dc[k]>=128?3:1);
-      val[(H-1-y)*W+x]=v; count[v]++;
+      val[(H-1-y)*W+x]=v; count[ds[k]>=dn[k]?0:1][v]++;
     }
-    const a=CELL*CELL;
+    const parts=count.map((c,i)=>{
+      const cells=c[1]+c[2]+c[3]+c[4], unit=cells ? landM2[i]/cells : 0;
+      return {land:cells*unit, usable:c[1]*unit, red:c[2]*unit, cyan:c[3]*unit, both:c[4]*unit};
+    });
+    const sum=key=>parts[0][key]+parts[1][key];
     return {grid:{val,W,H,e0,n0,cell:CELL},
-            areas:{land:(count[1]+count[2]+count[3]+count[4])*a, usable:count[1]*a, red:count[2]*a, cyan:count[3]*a, both:count[4]*a}};
+            areas:{land:sum('land'), usable:sum('usable'), red:sum('red'), cyan:sum('cyan'), both:sum('both'),
+                   site:parts[0], neighbor:fr.polys.length>1 ? parts[1] : null}};
   }
 
   // 崖の赤・シアンの範囲が土地に掛かるか（塗った台形の中心線と両端を0.5mごとに見る）
@@ -208,11 +215,11 @@ const BandCalc=(()=>{
   }
 
   /* 帯を計算する。
-     opt={siteLL, deLLs, mode:'all'|'line', bearing(line の断面の向き。度), offsetDeg(全方位の開始角),
+     opt={siteLL, deLLs, landM2:[敷地の実面積, 隣接筆の実面積], mode:'all'|'line', bearing(line の断面の向き。度), offsetDeg(全方位の開始角),
           params:{angDeg,minH,smoothM,mul,step}, onProgress(済んだ向き,全体)=>Promise, cancelled()=>bool}
      戻り null=中止。 */
   async function compute(opt){
-    const {siteLL,deLLs,mode,bearing=0,offsetDeg=0,params,onProgress,cancelled}=opt;
+    const {siteLL,deLLs,landM2,mode,bearing=0,offsetDeg=0,params,onProgress,cancelled}=opt;
     const fr=frame(siteLL,deLLs);
     await prepare(fr);
     const degs=mode==='all' ? [...Array(DIRS).keys()].map(i=>offsetDeg+i*180/DIRS) : [bearing];
@@ -228,7 +235,7 @@ const BandCalc=(()=>{
     }
     const halfDeg=mode==='all' ? 180/DIRS/2+OVERLAP_DEG : 0;
     const cliffs=dirRows.flatMap(rows=>rows.flatMap(row=>row.cliffs));
-    const {grid,areas}=paint(fr,cliffs,params.mul,halfDeg);
+    const {grid,areas}=paint(fr,cliffs,params.mul,halfDeg,landM2);
     cliffs.forEach(c=>{ c.red=touches(grid,c,params.mul,halfDeg,-1); c.cyan=touches(grid,c,params.mul,halfDeg,1); });
     const onLand=c=>c.red||c.cyan;
     // 断面線: 全方位は崖に直角な短い線を選ぶ。向き指定は1m刻みの断面そのまま（土地を横切る線）

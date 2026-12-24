@@ -256,7 +256,7 @@
     <div class="card edit-only tool-cliff">
       <h2>4. 2H影響帯（敷地の使用可否）<span class="badge">最終成果</span></h2>
       <div class="hint" style="margin-top:0">土地の中と周りの崖を<b>全方位</b>から調べ、崖の下端から水平2H（崖高の2倍）が土地に掛かる範囲を塗ります。測線を置かなくても作れます（数秒）。</div>
-      <div class="hint" style="margin-top:0">「向きを指定して生成」は、基準線（道路など。地図で2点指定）に<b>直交</b>する向き、無ければ「1. 測線の点」の向きの断面だけで作ります。全方位より狭く出ることがあります。</div>
+      <div class="hint" style="margin-top:0">「向きを指定して生成」は、基準線（道路など。地図で2点指定）に<b>直交</b>する向き、無ければ「1. 測線の点」の向きの断面だけで作る参考用です。<b style="color:var(--warn)">向きの合わない崖を見落とすので、全方位より使用可が広く出ます。</b></div>
       <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
         <button class="small" id="refLineBtn" onclick="toggleRefLineMode()">基準線を地図で指定</button>
         <button class="small" id="refLineClearBtn" onclick="clearRefLine()" style="display:none">基準線を消去</button>
@@ -749,6 +749,7 @@ const siteHandleLayer = L.layerGroup().addTo(map);
 const cellLayer       = L.layerGroup().addTo(map);
 const bandLayer       = L.featureGroup().addTo(map);   // 2026-08-22：平坦度タブに重ねた時にbringToFront()できるようlayerGroupから変更（drawFlat()参照）
 const selLayer        = L.layerGroup().addTo(map);
+const bandLineLayer   = L.layerGroup().addTo(map);   // 帯の断面線（クリックで断面図）。がけタブだけ。平坦度タブの重ね表示には出さない
 const measureLayer  = L.layerGroup().addTo(map);
 const cliffLayer    = L.layerGroup().addTo(map);
 const confirmedLayer= L.layerGroup().addTo(map);
@@ -876,7 +877,7 @@ function setTool(t){
   document.querySelectorAll('.tool-cliff').forEach(el=>{ el.style.display = (t==='cliff') ? '' : 'none'; });
   document.querySelectorAll('.tool-flat').forEach(el=>{ el.style.display = (t==='flat') ? 'block' : 'none'; });
   if(t==='cliff'){
-    [measureLayer,cliffLayer,bandLayer,cellLayer,selLayer,confirmedLayer,pointPickLayer].forEach(l=>map.addLayer(l));
+    [measureLayer,cliffLayer,bandLayer,bandLineLayer,cellLayer,selLayer,confirmedLayer,pointPickLayer].forEach(l=>map.addLayer(l));
     [flatLayer,flatRefLayer].forEach(l=>map.removeLayer(l));
     flatLegendControl.remove();
   }else{
@@ -885,7 +886,7 @@ function setTool(t){
     // 平坦度タブ自身が別の色分け（平ら/軽造成/要造成/超過）でセルを塗るため、がけ側の色分けと
     // 重ねると混乱するのでこちらは対象外のまま常に外す（腱さん要望「2H影響ライン」＝線のことで、
     // 色分けの重畳までは求めていない）。
-    [measureLayer,cliffLayer,cellLayer,selLayer,confirmedLayer,pointPickLayer].forEach(l=>map.removeLayer(l));
+    [measureLayer,cliffLayer,cellLayer,selLayer,bandLineLayer,confirmedLayer,pointPickLayer].forEach(l=>map.removeLayer(l));
     if(showCliffOnFlat) map.addLayer(bandLayer); else map.removeLayer(bandLayer);
     [flatLayer,flatRefLayer].forEach(l=>map.addLayer(l));
     document.getElementById('section').classList.add('hidden');
@@ -906,11 +907,10 @@ function updateCliffOverlayBtnUI(){
   b.textContent = showCliffOnFlat ? '🗻 2H影響ラインを非表示' : '🗻 2H影響ラインを重ねる';
 }
 async function toggleCliffOverlayOnFlat(){
-  // 消込表#266：現在の表示にまだ帯が無ければ、まず物件別の自動保存の条件で計算し直す
-  // （2026-08-22腱さん要望「がけタブで1回生成したら保存して、平坦度タブでいつでも呼び出せるように」）。
-  // 保存も無ければloadBandAuto()内でアラート済みなのでここでは何もしない（二重アラート防止）。
-  if(!showCliffOnFlat && !BAND){
-    if(!await loadBandAuto()) return;
+  // 重ねるのは常に全方位の帯（2026-08-22腱さん要望「平坦度タブでいつでも呼び出せるように」）。このタブには条件が見えないので、
+  // 向き指定の結果や保存した条件を使わない（1方向だけの使える面積が断り無しに出る）。全方位の帯が無ければその場で計算する
+  if(!showCliffOnFlat && !(BAND && BAND.mode==='all')){
+    if(!await generateBand('all', null, {save:false})) return;
     setTool(TOOL);   // 帯の生成はがけ側の色分けを足すので、平坦度タブのレイヤー構成へ戻す
   }
   showCliffOnFlat=!showCliffOnFlat;
@@ -1021,7 +1021,7 @@ function declutterMapLabels(){
   const els=[...document.querySelectorAll('#map .maplbl')];
   const shift=(el,dy)=>{ el.style.transform=`translate(${el.dataset.left==='1'?'-100%':'0'}, ${dy}px)`; };
   els.forEach(el=>shift(el,0));
-  const placed=[];
+  const placed=[...document.querySelectorAll('#map .arealbl')].map(el=>el.getBoundingClientRect());   // 面積の札は動かさず避ける
   els.forEach(el=>{
     const r=el.getBoundingClientRect(); if(!r.width) return;
     const hits=dy=>placed.some(q=>r.left<q.right && r.right>q.left && r.top+dy<q.bottom && r.bottom+dy>q.top);
@@ -1196,18 +1196,18 @@ const DE_AXIS_V = {x:-DE_AXIS_U.y, y:DE_AXIS_U.x};   // uに直交（90°回転�
 const SITES = {
   hannan: { id:'hannan', name:'函南 物件（区画図トレース）', anchor:{lat:35.0931148,lon:138.9555981}, targetArea:526, rect:false,
             // 区画図(全体区画図.png)の緑部分をトレースした形状（x=東, y=北 の相対px）
-            shape:[[-22.6,131.1],[14.4,131.1],[67.4,103.1],[117.4,51.1],[144.4,38.1],[155.4,-10.9],[27.4,-35.9],[23.4,-42.9],[27.4,-43.9],[34.4,-80.9],[34.4,-102.9],[-139.6,-138.9],[-160.6,-138.9],[-205.6,-88.9],[-93.6,99.1],[-23.6,130.1]], twoSided:false },
+            shape:[[-22.6,131.1],[14.4,131.1],[67.4,103.1],[117.4,51.1],[144.4,38.1],[155.4,-10.9],[27.4,-35.9],[23.4,-42.9],[27.4,-43.9],[34.4,-80.9],[34.4,-102.9],[-139.6,-138.9],[-160.6,-138.9],[-205.6,-88.9],[-93.6,99.1],[-23.6,130.1]] },
   camp:   { id:'camp', name:'キャンプ場 管理棟（再建築）', anchor:{lat:35.111704,lon:139.004726}, targetArea:60, rect:true,
-            shape:[[-1.2,-0.8],[1.2,-0.8],[1.2,0.8],[-1.2,0.8]], twoSided:true },
+            shape:[[-1.2,-0.8],[1.2,-0.8],[1.2,0.8],[-1.2,0.8]] },
   furuya: { id:'furuya', name:'古屋 物件（崖下・再建築）', anchor:{lat:35.054742,lon:138.962508}, targetArea:60, rect:true,
-            shape:[[-1.2,-0.8],[1.2,-0.8],[1.2,0.8],[-1.2,0.8]], twoSided:false },
+            shape:[[-1.2,-0.8],[1.2,-0.8],[1.2,0.8],[-1.2,0.8]] },
   mikokai:{ id:'mikokai', name:'未公開 物件（柏谷・公図トレース199坪）', anchor:{lat:35.084331,lon:138.9646}, targetArea:657, rect:false,
             // 公図(kashiya_kouzu.PDF)の1230-2+1227-1合体トレース（1/500地籍図, 田方郡函南町柏谷字沖清水）
             // 【再トレース(3rd pass)】南辺が座標グリッド線(筆界ではない薄い横ドット線)に誤って切られていた
             // バグを修正。手法は8連結の小連結成分除去(座標線のドットだけを除去)＋矛盾検出時の局所復元
             // (詳細・再検算値は_input/kashiya/trace_refs.pyのdocstring及びWORKLOG参照)。
             // 再検算: 1230-2=360.6m2, 1227-1=277.0m2, 比1.302(登記371:286=1.297に一致), 合計637.5m2(登記657の97%)
-            shape:[[153,270.7],[172,230.7],[159,222.7],[156,208.7],[168,196.7],[185,198.7],[129,-21.3],[138,-95.3],[192,-201.3],[182,-201.3],[173,-189.3],[161,-190.3],[154,-201.3],[42,-201.3],[-291,-177.3],[-332,-389.3],[-645,-302.3],[-623,202.7],[-392,223.7],[-32,145.7],[152,269.7]], twoSided:false,
+            shape:[[153,270.7],[172,230.7],[159,222.7],[156,208.7],[168,196.7],[185,198.7],[129,-21.3],[138,-95.3],[192,-201.3],[182,-201.3],[173,-189.3],[161,-190.3],[154,-201.3],[42,-201.3],[-291,-177.3],[-332,-389.3],[-645,-302.3],[-623,202.7],[-392,223.7],[-32,145.7],[152,269.7]],
             // 調整用の参照地番（周辺筆。同一公図・同一座標系でトレース。詳細は_input/kashiya/trace_refs.py）。
             // 「敷地を調整」モード中だけ地図に破線表示（位置合わせの目安。1228-6のみ道路として色分け）
             refShapes:[
@@ -1256,7 +1256,7 @@ const SITES = {
                 {no:'D区画(1170-1)', pts:DE_D_PTS, key:'D'},
                 {no:'E区画(1404-4)', pts:DE_E_PTS, key:'E'}
               ],
-            }, subAreaDefault:'ABC', twoSided:false,
+            }, subAreaDefault:'ABC',
             // 購入シナリオ（2026-08-19・腱さんの購入作戦がC区画＋隣接筆D/Eに具体化）＝
             // 「まとめて評価したい区画の組」。ABC/XYのような敷地の分割案とも、D/E（隣接筆）とも
             // 別の軸なので独立したキーで持つ。keysは区画名の前方一致で解決する（ABC案のC区画＋DEのD/E）。
@@ -1301,7 +1301,7 @@ const SITES = {
             //   3隅＋円形タンクの4点で最小二乗（0.13304m/px・残差0.6〜2.4m）。つまり**地面の実測はメモより2〜3割
             //   小さい**。位置・角度・倍率の最終調整は腱さんが「敷地を調整」「公図を調整」で行う前提。
             // 【向き】公図の紙は真北から13.97°時計回りに傾いている（上記①②の回転11.2°+2.77°）。
-            shape:[[-119.14,-25.24],[-119.40,-25.12],[-120.28,-14.28],[-121.43,-14.05],[-123.24,-15.05],[-124.01,-7.47],[-123.01,-1.60],[-119.27,5.09],[-108.20,19.41],[-102.45,23.98],[-100.16,25.08],[-99.22,24.91],[-85.14,38.83],[-63.92,59.17],[-61.86,61.43],[-52.00,67.45],[-43.31,68.99],[-39.67,69.23],[-25.16,66.32],[0.41,59.15],[3.61,58.58],[14.45,58.08],[30.01,55.25],[52.39,56.60],[87.27,53.47],[101.59,50.25],[111.04,47.90],[111.35,47.53],[124.36,-22.64],[128.22,-45.64],[130.93,-59.35],[130.83,-59.50],[121.67,-55.49],[109.36,-50.70],[103.98,-48.20],[99.12,-46.42],[82.19,-39.32],[79.83,-38.62],[49.92,-37.29],[48.73,-37.00],[47.64,-37.19],[41.69,-36.98],[29.17,-35.82],[13.71,-34.86],[12.52,-34.57],[11.11,-34.68],[-12.47,-32.97],[-15.13,-32.53],[-15.30,-32.72],[-40.12,-30.93],[-43.25,-30.50]], twoSided:false,
+            shape:[[-119.14,-25.24],[-119.40,-25.12],[-120.28,-14.28],[-121.43,-14.05],[-123.24,-15.05],[-124.01,-7.47],[-123.01,-1.60],[-119.27,5.09],[-108.20,19.41],[-102.45,23.98],[-100.16,25.08],[-99.22,24.91],[-85.14,38.83],[-63.92,59.17],[-61.86,61.43],[-52.00,67.45],[-43.31,68.99],[-39.67,69.23],[-25.16,66.32],[0.41,59.15],[3.61,58.58],[14.45,58.08],[30.01,55.25],[52.39,56.60],[87.27,53.47],[101.59,50.25],[111.04,47.90],[111.35,47.53],[124.36,-22.64],[128.22,-45.64],[130.93,-59.35],[130.83,-59.50],[121.67,-55.49],[109.36,-50.70],[103.98,-48.20],[99.12,-46.42],[82.19,-39.32],[79.83,-38.62],[49.92,-37.29],[48.73,-37.00],[47.64,-37.19],[41.69,-36.98],[29.17,-35.82],[13.71,-34.86],[12.52,-34.57],[11.11,-34.68],[-12.47,-32.97],[-15.13,-32.53],[-15.30,-32.72],[-40.12,-30.93],[-43.25,-30.50]],
             // 内訳の10筆（「敷地を調整」モード中だけ破線表示）。面積は面積メモ.txtの実数。
             // 内田さん3筆は合計9,958㎡しか分かっていないのでトレース面積比で按分（ラベルに「按分」と表示）。
             refShapes:[
@@ -4250,7 +4250,7 @@ function declutterChartLabels(){
   const svg=document.getElementById('chart');
   if(!svg||!SCAL||!svg.getBoundingClientRect().width) return;   // 非表示（寸法0）の時は測れない
   const box=el=>{ try{ const b=el.getBBox(); return b.width>0 ? {x:b.x, y:b.y+2, w:b.width, h:Math.max(1,b.height-4)} : null; }catch(e){ return null; } };
-  const hit=(p,q)=>Math.min(p.x+p.w,q.x+q.w)-Math.max(p.x,q.x)>0.5 && Math.min(p.y+p.h,q.y+q.h)-Math.max(p.y,q.y)>0.5;   // 検査(tools/check_section_display.py)の1pxより厳しく見て、測り直した時の端数でも重ならない
+  const hit=(p,q)=>Math.min(p.x+p.w,q.x+q.w)-Math.max(p.x,q.x)>0.5 && Math.min(p.y+p.h,q.y+q.h)-Math.max(p.y,q.y)>0.5;   // 検査(tools/check_negura_cliff.py)の1pxより厳しく見て、測り直した時の端数でも重ならない
   // 線との重なりは、ラベルの箱を3pxずつ縮めて見る（線にかすめるだけなら動かさない）
   const hitLine=(p,q)=>Math.min(p.x+p.w-3,q.x+q.w)-Math.max(p.x+3,q.x)>0 && Math.min(p.y+p.h-3,q.y+q.h)-Math.max(p.y+3,q.y)>0;
   const movers=[...svg.querySelectorAll('[data-mv]')];

@@ -1,7 +1,7 @@
 // @owns 2H影響帯の画面（生成の操作・地図の描画・断面を開く・共有URL・保存・CSV・画像）
 /* 計算は js/cliff-band-calc.js。地図・レイヤー・断面図の状態（map, bandLayer, SAMPLES, CLIFFS など）は index.html が持つ。
    帯の断面は判定し直さず、計算で見つけた崖をそのまま断面図へ渡す（帯と断面図が食い違わない）。 */
-let BAND=null;              // 表示中の帯（BandCalc.compute の結果＋label・allUsable）。null=未生成
+let BAND=null;              // 表示中の帯（BandCalc.compute の結果＋label・allAreas＝向き指定の時の全方位の面積）。null=未生成
 let bandLineNo=-1;          // 開いている断面線
 let bandSamples=null;       // その断面の点列（SAMPLES がこれなら帯の断面を表示中）
 let bandSeq=0;              // 作り直し・消去で古い計算を捨てる
@@ -29,8 +29,19 @@ function bandLineDirection(){
   return null;
 }
 function bandArgs(mode,dir){
-  return {siteLL:siteLatLngs, deLLs:deTerrainPolys().map(d=>d.latlngs), mode, bearing:dir?dir.bearing:0, params:bandCalcParams()};
+  const de=deTerrainPolys().map(d=>d.latlngs);
+  return {siteLL:siteLatLngs, deLLs:de, landM2:[polygonArea(siteLatLngs), de.reduce((s,p)=>s+polygonArea(p),0)],
+          mode, bearing:dir?dir.bearing:0, params:bandCalcParams()};
 }
+// 面積の内訳を整数㎡にする。四捨五入を別々にすると足して1㎡ずれるので、端数の大きい順に配って合計を土地の面積に合わせる
+function roundedParts(a){
+  const keys=['usable','red','cyan','both'], out=Object.fromEntries(keys.map(k=>[k,Math.floor(a[k]+1e-6)]));
+  const total=Math.round(a.land);
+  let rest=total-keys.reduce((s,k)=>s+out[k],0);
+  [...keys].sort((p,q)=>(a[q]-out[q])-(a[p]-out[p])).forEach(k=>{ if(rest>0){ out[k]++; rest--; } });
+  return {...out, land:total, need:total-out.usable};
+}
+const neighborName=()=>'隣接筆'+deTerrainPolys().map(d=>d.key).join('・');
 
 /* 帯を計算して描く。mode='all'（全方位）|'line'（基準線・測線の向きだけ）。成功で true */
 async function generateBand(mode='all', dir=null, {save=true}={}){
@@ -54,7 +65,7 @@ async function generateBand(mode='all', dir=null, {save=true}={}){
   }catch(e){ console.error(e); alert('2H影響帯の計算に失敗しました。\n'+e.message); return false; }
   finally{ hideLoading(); }
   if(!res || cancelled()) return false;
-  BAND={...res, label:mode==='all'?'全方位':dir.label, allUsable:all?all.areas.usable:null};
+  BAND={...res, label:mode==='all'?'全方位':dir.label, allAreas:all?all.areas:null};
   BAND_DONE=true;
   drawMeasure();
   drawBand();
@@ -95,7 +106,7 @@ function bandLineEnds(line){
 }
 const bandFootPaths=()=>joinSegments(BAND.foot.map(s=>s.map(([e,n])=>({e,n}))));
 function drawBand(){
-  bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
+  bandLayer.clearLayers(); bandLineLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
   const {e0,n0,W,H,cell}=BAND.grid, renderer=bandRenderer();
   L.imageOverlay(bandMaskURL(BAND.grid), [bandLatLng(e0,n0), bandLatLng(e0+W*cell,n0+H*cell)], {interactive:false, className:'band-mask'}).addTo(cellLayer);
   const style=(color,weight)=>({renderer, color, weight, interactive:false});
@@ -106,28 +117,47 @@ function drawBand(){
   });
   BAND.lines.forEach((line,i)=>{
     const ends=bandLineEnds(line); if(!ends) return;
-    L.polyline(ends,{color:'#5b6b7a',weight:1.5,opacity:.55,interactive:false}).addTo(bandLayer);
-    const hit=L.polyline(ends,{color:'#ffffff',weight:12,opacity:0,bandLine:i}).addTo(bandLayer);
+    L.polyline(ends,{color:'#5b6b7a',weight:1.5,opacity:.55,interactive:false}).addTo(bandLineLayer);
+    const hit=L.polyline(ends,{color:'#ffffff',weight:12,opacity:0,bandLine:i}).addTo(bandLineLayer);
     hit.on('click',()=>showStripSection(i));
     hit.on('mouseover',()=>hit.setStyle({opacity:.2}));
     hit.on('mouseout',()=>hit.setStyle({opacity:0}));
     hit.bindTooltip('クリックで断面図',{sticky:true});
   });
-  const a=BAND.areas, f=x=>x.toFixed(0);
   // 面積ラベルは塗りを隠さないように、土地の北西の角の外に置く
   const corner=[Math.max(...siteLatLngs.map(p=>p.lat)), Math.min(...siteLatLngs.map(p=>p.lon))];
   L.marker(corner,{interactive:false,icon:L.divIcon({className:'',iconSize:null,iconAnchor:[0,0],
-    html:`<div class="arealbl" style="position:absolute;bottom:4px;left:0">敷地 ${f(polygonArea(siteLatLngs))}㎡<br><span class="g">使用可 ${f(a.usable)}㎡</span><br><span class="r">崖の下 ${f(a.red)}</span> / <span style="color:#38bdf8">崖の上 ${f(a.cyan)}</span> / <span style="color:#c9a3ff">両方 ${f(a.both)}</span> ㎡</div>`})}).addTo(bandLayer);
+    html:`<div class="arealbl" style="position:absolute;bottom:4px;left:0">${bandLabelHTML()}</div>`})}).addTo(bandLayer);
+}
+// 向き指定の帯は使える面積が広く出る。数字の出る所（地図の札・画像）には必ず全方位の値を添える（向き指定でなければ空）
+function bandOnlyWarning(){
+  if(BAND.mode!=='line') return '';
+  const all=BAND.allAreas, more=all.neighbor?`（${neighborName()} ${roundedParts(all.neighbor).usable}㎡）`:'';
+  return `この向きだけの結果・全方位なら使用可 ${roundedParts(all.site).usable}㎡${more}`;
+}
+// 地図の面積ラベル。隣接筆のある物件は土地ごとに1行（使用可と要対策を足すとその土地の面積になる）
+function bandLabelHTML(){
+  const s=roundedParts(BAND.areas.site), warn=bandOnlyWarning();
+  const top=warn ? `<span style="color:var(--warn)">⚠ ${warn}</span><br>` : '';
+  if(!BAND.areas.neighbor) return top+`敷地 ${s.land}㎡<br><span class="g">使用可 ${s.usable}㎡</span><br><span class="r">崖の下 ${s.red}</span> / <span style="color:#38bdf8">崖の上 ${s.cyan}</span> / <span style="color:#c9a3ff">両方 ${s.both}</span> ㎡`;
+  const row=(name,p)=>`${name} ${p.land}㎡: <span class="g">使用可 ${p.usable}</span>／<span class="r">要対策 ${p.need}</span>`;
+  return top+row('敷地',s)+'<br>'+row(neighborName(),roundedParts(BAND.areas.neighbor));
 }
 function bandResultHTML(){
-  const a=BAND.areas, f=x=>x.toFixed(0);
-  const deArea=deTerrainPolys().reduce((s,d)=>s+polygonArea(d.latlngs),0);
-  const head=`<b>敷地 約${f(polygonArea(siteLatLngs))}㎡</b>${deArea?`<br><span style="color:#c9a3ff">DE 約${f(deArea)}㎡</span>（別地・敷地面積には含まれない。判定は隣接筆を合わせた範囲）`:''}（0.5mマスの概算・${BAND.label}）<br>`;
-  const only=BAND.mode==='line' ? `<b style="color:var(--warn)">この向きの断面だけの結果です。全方位で見ると使用可は約${f(BAND.allUsable)}㎡。</b><br>` : '';
-  const body=BAND.count===0
-    ? `<b>土地に2H範囲が掛かる崖はありません</b><br>■ 使用可能（2H影響の外）：<b>約${f(a.usable)}㎡</b>（全部）<br>`
-    : `■ 使用可能（2H影響の外）：<b>約${f(a.usable)}㎡</b><br>■ 崖の下になる場所（赤・上から崩れてくる側）：約${f(a.red)}㎡<br>■ 崖の上になる場所（シアン・足元が崩れる側）：約${f(a.cyan)}㎡<br>■ 両方（紫）：約${f(a.both)}㎡<br>■ 要対策 合計（使用可以外）：<b>約${f(a.land-a.usable)}㎡</b><br>`;
-  return head+only+body+`<span class="src">緑=使用可／赤=崖の下になる場所／シアン=崖の上になる場所／紫=両方。オレンジの線=崖下端。灰色の線をクリック（←→キーで切替）すると断面図。${BAND_LIMIT_NOTE}正式判断は実測断面図・設計者・行政協議。</span>`;
+  const {site,neighbor}=BAND.areas, name=neighbor?neighborName():'';
+  const s=roundedParts(site), n=neighbor&&roundedParts(neighbor);
+  const rows=p=>BAND.count===0
+    ? `■ 使用可能（2H影響の外）：<b>約${p.usable}㎡</b>（全部）<br>`
+    : `■ 使用可能（2H影響の外）：<b>約${p.usable}㎡</b><br>■ 崖の下になる場所（赤・上から崩れてくる側）：約${p.red}㎡<br>■ 崖の上になる場所（シアン・足元が崩れる側）：約${p.cyan}㎡<br>■ 両方（紫）：約${p.both}㎡<br>■ 要対策 合計（使用可以外）：<b>約${p.need}㎡</b><br>`;
+  const head=`<b>敷地 約${s.land}㎡</b>（0.5mマスの概算・${BAND.label}）<br>`;
+  let only='';
+  if(BAND.mode==='line'){
+    const all=BAND.allAreas;
+    only=`<b style="color:var(--warn)">この向きの断面だけの結果です。向きの合わない崖を見落とすので使用可が広く出ます。全方位で見ると使用可は約${roundedParts(all.site).usable}㎡${all.neighbor?`（${name} 約${roundedParts(all.neighbor).usable}㎡）`:''}。</b><br>`;
+  }
+  const none=BAND.count===0 ? '<b>土地に2H範囲が掛かる崖はありません</b><br>' : '';
+  const nextLand=n ? `<b style="color:#c9a3ff">${name} 約${n.land}㎡</b>（別地・敷地面積には含まれない）<br>`+rows(n) : '';
+  return head+only+none+rows(s)+nextLand+`<span class="src">緑=使用可／赤=崖の下になる場所／シアン=崖の上になる場所／紫=両方。オレンジの線=崖下端。灰色の線をクリック（←→キーで切替）すると断面図。${BAND_LIMIT_NOTE}正式判断は実測断面図・設計者・行政協議。</span>`;
 }
 function showBandResult(note){
   const el=document.getElementById('bandResult'); el.style.display='block';
@@ -135,7 +165,8 @@ function showBandResult(note){
 }
 function clearBand(){
   bandSeq++; BAND=null; bandLineNo=-1; bandSamples=null; bandFreePoints=false; updateBandFreeBtn();
-  bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
+  showCliffOnFlat=false; updateCliffOverlayBtnUI();   // 帯を作り直したら平坦度タブの重ね表示は押し直し（向き指定の帯が残って出ないように）
+  bandLayer.clearLayers(); bandLineLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
   BAND_DONE=false;
   const r=document.getElementById('bandResult'); if(r){ r.style.display='none'; r.textContent=''; }
   const prog=document.getElementById('bandProg'); if(prog) prog.textContent='';
@@ -153,9 +184,10 @@ function toggleBandFreePoints(){
 }
 
 /* ====== 断面 ====== */
-function addSel(p,txt,color){
-  L.marker([p.lat,p.lon],{icon:L.divIcon({html:`<div style="width:13px;height:13px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 4px #000"></div>`,className:'dot-icon',iconSize:[13,13],iconAnchor:[6,6]}),zIndexOffset:1500}).addTo(selLayer)
-   .bindTooltip(txt,{permanent:true,direction:'top',offset:[0,-6]});
+// 断面の始点・終点の点と札。札は他の地図ラベルと同じ部品にして、重なり回避の対象に入れる
+function addSel(p,txt,color,offset){
+  makeDot(selLayer,[p.lat,p.lon],color,false);
+  makeLabel(selLayer,L.latLng(p.lat,p.lon),txt,color,false,undefined,offset);
 }
 /* 開いている断面の崖を CLIFFS にして、断面線を立てる元になった崖を選ぶ。
    side=2Hが土地に掛かる側（赤だけ='down'／シアンだけ='up'／両方・どちらでもない=null）。rel=土地に掛かる */
@@ -184,11 +216,12 @@ function showStripSection(i){
   if(ends) L.polyline(ends,{color:'#ffd166',weight:3,opacity:.95,interactive:false}).addTo(selLayer);
   const win=chartWindow() || [SAMPLES[0].dist, SAMPLES[SAMPLES.length-1].dist];
   const at=d=>SAMPLES.reduce((best,p)=>Math.abs(p.dist-d)<Math.abs(best.dist-d)?p:best);
-  addSel(at(win[0]),'断面始点',COL.start); addSel(at(win[1]),'断面終点',COL.end);
+  addSel(at(win[0]),'断面始点',COL.start,[-30,-30]); addSel(at(win[1]),'断面終点',COL.end,[30,30]);
+  declutterMapLabels();
 }
 // ←→キー: 土地に掛かる崖のある断面線を、隣へ隣へとたどる
 document.addEventListener('keydown',e=>{
-  if(!BAND || (e.key!=='ArrowLeft' && e.key!=='ArrowRight')) return;
+  if(!BAND || TOOL!=='cliff' || (e.key!=='ArrowLeft' && e.key!=='ArrowRight')) return;
   const ok=BAND.lines.map((l,i)=>l.src?i:-1).filter(i=>i>=0);
   if(!ok.length) return;
   const pos=Math.max(0,ok.indexOf(bandLineNo));
@@ -389,6 +422,8 @@ function buildCliffBandCanvas(){
       'font-family':'"Segoe UI",system-ui,"Hiragino Kaku Gothic ProN",Meiryo,sans-serif'},
       `${SITE.name} 2H影響帯（がけ条例 一次スクリーニング）`);
     add('text',{x:W/2,y:54,'text-anchor':'middle','font-size':12.5,fill:'#5b6b7a'}, `生成日時: ${new Date().toLocaleString('ja-JP')}`);
+    const warn=bandOnlyWarning();
+    if(warn) add('text',{x:W/2,y:84,'text-anchor':'middle','font-size':15,'font-weight':700,fill:'#c0392b'}, `⚠ ${warn}`);
     add('line',{x1:MX,y1:70,x2:W-MX,y2:70,stroke:'#dfe6ec','stroke-width':1});
     add('rect',{x:MX,y:MT,width:plotW,height:plotH,fill:'#f5f8fa',stroke:'#c7d2db','stroke-width':1});
 

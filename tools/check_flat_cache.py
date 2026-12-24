@@ -12,7 +12,7 @@ index.html の generateFlat() が標高の事前キャッシュ（SITE.elevCache
       switchSite(物件) → setFlatRef(敷地の中心。標高APIを実際に1回呼ぶ) → siteAdj を書き換えて drawSite()
       → await generateFlat() → #flatProg の文言・FLAT_GRID の rows/cols/cells.length/en0 などを返す。
   * 「キャッシュを使ったか」は文言だけでなく3つの独立した事実で見る:
-      ①標高APIへのリクエスト数（generateFlat中。キャッシュ使用なら0）②確認ダイアログの有無
+      ①標高の取得（generateFlat中。ライブ取得は標高タイルの DEM.point()、キャッシュ使用ならタイルもAPIも0）②確認ダイアログの有無
       （ライブ取得に落ちると3000点超でconfirmが出る。dialogは記録してdismissする＝「粗くする」側）
       ③アプリがconsoleに残す「elevCache: 使用/不使用（理由）」。
     generateFlat中の標高APIはスタブ応答（elevation=20.0固定）で返す＝ライブ取得に落ちるケースでも
@@ -310,6 +310,8 @@ def run_case(browser, base, name, spec, args):
 
         page.goto(base + "/index.html", wait_until="load")
         page.wait_for_function("typeof switchSite==='function' && typeof generateFlat==='function'")
+        # ライブ取得は標高タイル（DEM.point）。呼び出し回数を数える（キャッシュを使えば 0 回）
+        page.evaluate("() => { window.__dem=0; const o=DEM.point; DEM.point=(a,b)=>{ window.__dem++; return o(a,b); }; }")
         page.evaluate("(id) => switchSite(id)", spec["site"])
         page.evaluate("() => setTool('flat')")        # 実際の操作と同じく「平坦度」タブで計算する（セル塗りが地図に載る＝描画の重さも含めて測る）
         rec["phase"] = "ref"
@@ -326,8 +328,10 @@ def run_case(browser, base, name, spec, args):
             rec["dialogs"], rec["elev_msgs"], rec["cache_file_hits"] = [], [], 0
         moved = page.evaluate(JS_MOVE_SITE, {"dx": spec["dx"], "dy": spec["dy"], "scale": spec["scale"]})
         rec["phase"] = "generate"
+        page.evaluate("() => { window.__dem=0; }")
         page.evaluate(JS_START_GENERATE)
         page.wait_for_function("window.__gf && window.__gf.done === true", timeout=args.gen_timeout * 1000)
+        rec["dem_calls"] = page.evaluate("() => window.__dem")
         rec["phase"] = "after"
         res = page.evaluate(JS_COLLECT)
         res["ref"] = ref
@@ -387,7 +391,8 @@ def judge(name, spec, res, args):
         used_text = prog.startswith(CACHE_USED_TEXT)
         acc = spec["acc"]
         add(acc, "文言が「キャッシュ済み標高データを使用（API取得なし）」", used_text, prog)
-        add(acc, "generateFlat中の標高APIリクエスト0件", rec["api"]["generate"] == 0, "%d件" % rec["api"]["generate"])
+        add(acc, "generateFlat中の標高の取得0件（タイル・APIとも）", rec["api"]["generate"] == 0 and rec["dem_calls"] == 0,
+            "API %d件・タイル読み取り %d点" % (rec["api"]["generate"], rec["dem_calls"]))
         add(acc, "確認ダイアログ（3000点超のconfirm）が出ない", not confirms, str(confirms[:1]))
         add(acc, "キャッシュファイルを取得した", rec["cache_file_hits"] >= 1, "%d回" % rec["cache_file_hits"])
         add(acc, "consoleに「elevCache: 使用」", any("elevCache: 使用" in m for m in msgs), "; ".join(msgs)[:200])
@@ -407,14 +412,14 @@ def judge(name, spec, res, args):
     elif spec["expect"] == "live" and g:
         acc = spec["acc"]
         add(acc, "文言が「キャッシュ済み」ではない（キャッシュ不使用）", not prog.startswith("キャッシュ済み"), prog)
-        add(acc, "ライブ取得に落ちた（generateFlat中の標高APIリクエストあり）", rec["api"]["generate"] > 0, "%d件" % rec["api"]["generate"])
+        add(acc, "ライブ取得に落ちた（generateFlat中に標高を読んでいる）", rec["dem_calls"] > 0, "タイル読み取り %d点" % rec["dem_calls"])
         add(acc, "確認ダイアログが出た（3000点超）", len(confirms) >= 1, str(confirms[:1]))
         add(acc, "不使用の理由が「範囲外」（取得失敗などではない）", any("範囲外" in m for m in msgs), "; ".join(msgs)[:300])
     elif spec["expect"] == "nocfg" and g:
         acc = spec["acc"]
         add(acc, "この物件は SITES に elevCache を持たない", res.get("hasElevCache") is False, "hasElevCache=%r" % res.get("hasElevCache"))
         add(acc, "文言が「キャッシュ済み」ではない（従来どおりライブ取得）", not prog.startswith("キャッシュ済み"), prog)
-        add(acc, "ライブ取得（generateFlat中の標高APIリクエストあり）", rec["api"]["generate"] > 0, "%d件" % rec["api"]["generate"])
+        add(acc, "ライブ取得（generateFlat中に標高を読んでいる）", rec["dem_calls"] > 0, "タイル読み取り %d点" % rec["dem_calls"])
         add(acc, "キャッシュファイルを取りに行っていない・consoleに elevCache の記録が無い",
             rec["cache_file_hits"] == 0 and not msgs, "cache_file_hits=%d msgs=%s" % (rec["cache_file_hits"], msgs))
     return checks
