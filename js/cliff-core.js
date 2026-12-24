@@ -65,8 +65,9 @@ const CliffCore=(()=>{
         .sort((a,b)=>b.rise-a.rise);
       const taken=[];
       for(const c of cands){
-        // 同じ崖の途中（下端と上端が採用済みの崖の領域に入る）や、採用済みの崖の下端をまたぐ重なりは捨てる
-        if(taken.some(s=>(c.k>=s.k && c.top<=s.end) || (c.k<=s.k && c.top>=s.k))) continue;
+        // 同じ崖は1本にする: 下端〜上端が採用済みの崖の下端〜上端と重なる（下端が1m違うだけで上端が少し先へ延びる候補など）、
+        // または下端と上端が採用済みの崖の領域（下端〜30度線をこえる部分の終わり）に入る（同じ崖の途中）
+        if(taken.some(s=>(c.k<s.top && c.top>s.k) || (c.k>=s.k && c.top<=s.end))) continue;
         taken.push(c);
       }
       taken.forEach(c=>cliffs.push({foot:idx(c.k), crest:idx(c.top), dir, H:elev[idx(c.top)]-elev[idx(c.k)], short:c.end>=n-2}));

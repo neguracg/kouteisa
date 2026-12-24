@@ -74,7 +74,7 @@
   .dot-icon{background:transparent !important;border:none !important}
   .numlbl{width:18px;height:18px;border-radius:50%;background:#ff3b6b;color:#fff;font:700 11px/18px sans-serif;text-align:center;box-shadow:0 0 3px #000}
   /* 断面図パネル */
-  .section{height:min(48vh,460px);min-height:340px;background:var(--panel);border-top:2px solid var(--accent);display:flex;flex-direction:column;padding:8px 10px 6px}
+  .section{min-height:max(340px,min(48vh,460px));flex-shrink:0;background:var(--panel);border-top:2px solid var(--accent);display:flex;flex-direction:column;padding:8px 10px 6px}
   .section.hidden{display:none}
   .sec-head{display:flex;align-items:center;gap:6px;font-size:11px;flex-wrap:wrap;row-gap:3px}
   .sec-head b{font-size:12px;color:var(--accent)}
@@ -84,8 +84,9 @@
   .sec-readout .delta{font-size:20px;font-weight:700;color:var(--warn);margin:0 4px}
   .sec-readout .pa{color:var(--warn);font-weight:700}
   .sec-readout .pb{color:var(--accent);font-weight:700}
-  #chart{flex:1;width:100%;min-height:0;user-select:none;cursor:crosshair}
-  #chart text{fill:var(--muted);font-size:11px}
+  /* 文字の既定の色と大きさは svg からの継承で与える（`#chart text` で指定すると要素の fill・font-size 属性に勝ってしまう） */
+  #chart{flex:1 1 240px;width:100%;min-height:240px;user-select:none;cursor:crosshair;fill:var(--muted);font-size:11px}   /* 箱が低いと大きい崖高・2Hのラベルが重なる。足りなければ地図が譲る */
+  .cliff-list button{padding:1px 7px;font-size:11px;margin-right:2px}
   #chart text.exag{font-weight:700;fill:var(--txt)}   /* 左上の縦倍率表示（I1）。縦横1:1なら緑・1:1にできず自動のままなら黄 */
   #chart text.exag.one{fill:var(--ok)}
   #chart text.exag.fb{fill:var(--warn)}
@@ -167,7 +168,7 @@
         <span class="muted edit-only">｜ 崖下端・上端は<b>自動判定</b>（クリックで手動補正可）</span>
         <button class="small edit-only" onclick="resetToAuto()">自動判定に戻す</button>
         <button class="small edit-only" onclick="clearPick()">選択クリア</button>
-        <button class="small" id="chartFullBtn" onclick="toggleChartFullView()">全区間を表示</button>
+        <button class="small" id="chartFullBtn" onclick="toggleChartZoom()">選択中の崖を拡大</button>
         <button class="small" id="chartEqBtn" onclick="toggleChartEqualScale()" aria-pressed="false" title="縦と横の倍率を1:1にして表示します（崖の傾斜が見たままの角度になります）">縦横1:1</button>
         <button class="small primary edit-only" onclick="confirmCliff()">この崖線を地図に確定（追加）</button>
         <span id="confCount" class="muted edit-only">確定 0 本</span>
@@ -570,6 +571,8 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
   integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="js/dem.js?v=20261224"></script>
+<script src="js/cliff-core.js?v=20261224"></script>
 <script>
 /* ====== 配色（地図・断面図で共通） ====== */
 const COL = { start:"#19c37d", end:"#e879f9", top:"#ffb020", bottom:"#38bdf8", site:"#2ecc71" };
@@ -586,7 +589,13 @@ const POINTS = {
 // 初期状態でplaced:trueにしていたためCtrl+F5直後から「両方の点を置きました」と誤表示していた）。
 let mode = "top";
 let TOOL = 'cliff';     // 'cliff'（がけ判定） | 'flat'（平坦度判定）
-let VIEW = false;       // 共有リンクの閲覧モード
+// 共有URL(#d=)の中身。閲覧モード(VIEW)では localStorage へ一切書かないので、読み書きより前に確定する
+const SHARED=(()=>{ const h=location.hash||'', i=h.indexOf('d='); if(i<0) return null;
+  try{ const st=JSON.parse(decodeURIComponent(h.slice(i+2))); return st&&st.g ? st : null; }catch(e){ return null; } })();
+const VIEW=!!SHARED;    // 共有リンクの閲覧モード
+// localStorage への書き込みはこの2つだけを通す（共有URLを開いた人の保存内容を上書きしない）
+function lsSet(key,val){ if(VIEW) return; try{ localStorage.setItem(key,val); }catch(e){} }
+function lsRemove(key){ if(VIEW) return; try{ localStorage.removeItem(key); }catch(e){} }
 let BAND_DONE = false;  // 影響帯を描画したら測線編集UIを隠す
 let curStrip = -1;      // 現在表示中の断面（←→で切替）
 let SHARED_STRIPS = null; // 共有URLから渡された2Hライン（崖上・赤）
@@ -646,7 +655,7 @@ function loadKouzuAdj(){
   }catch(e){}
   return defaultKouzuAdj();
 }
-function saveKouzuAdj(){ try{ localStorage.setItem(kouzuAdjKey(), JSON.stringify(kouzuAdj)); }catch(e){} }
+function saveKouzuAdj(){ lsSet(kouzuAdjKey(), JSON.stringify(kouzuAdj)); }
 let kouzuAdj={lat:0,lon:0,rot:0,scale:1};   // 起動時はプレースホルダ。updateKouzuToggleUI()がSITE確定後に必ず上書きする
 let kouzuAdjustMode=false;
 function toggleKouzuOverlay(){
@@ -879,7 +888,7 @@ function setTool(t){
     flatLegendControl.addTo(map);
     updateFlatLegend();
   }
-  try{ if(!VIEW) localStorage.setItem('kouteisa_tool', t); }catch(e){}   // 共有(閲覧)リンクではローカル保存の好みを上書きしない
+  lsSet('kouteisa_tool', t);
 }
 // 平坦度タブで、がけタブの2H影響ライン(bandLayer)を重ねて表示するか。2026-08-21腱さん要望：
 // 「上の段で平坦度を計算した状態（水色・緑・地ならし・土工のエリア）の上に、崖の2Hラインも一緒に
@@ -1035,7 +1044,8 @@ function makeLabel(group, anchor, text, bg, draggable, tcolor){
 // 原因：setPoint()はPOINTS[k]の座標を更新するだけで、SAMPLES/picks/autoDet等の断面図側の状態を
 // 一切クリアしていなかった＝ドラッグ後も古い崖上端・崖下端・2H到達点が地図・断面図に残っていた。
 function resetSectionState(){
-  SAMPLES=[]; picks=[]; autoDet=null; cliffMode='auto'; gapRatio=0; chartFullView=false;
+  SAMPLES=[]; picks=[]; CLIFFS=[]; selCliff=-1; autoDet=null; cliffMode='auto'; gapRatio=0; chartZoom=false;
+  sectionSeq++;   // 読み込み中の断面があれば捨てる
   document.getElementById('section').classList.add('hidden');
   cliffLayer.clearLayers();
   clearBand();   // 2H影響帯（BAND_STRIPS等）の状態も既存関数でまとめてクリア
@@ -1072,9 +1082,12 @@ function applyManual(k){
 }
 
 const elevCache=new Map();
+// 1点の標高（標高APIと同じ値）。標高タイルから読み、タイルが読めない時だけ標高APIへ落とす
 async function fetchOne(lat,lon){
   const key=(+lat).toFixed(6)+','+(+lon).toFixed(6);
   if(elevCache.has(key)) return elevCache.get(key);
+  try{ const v=(await DEM.point(lat,lon)).v; elevCache.set(key,v); return v; }
+  catch(e){ console.warn('標高タイルを読めないので標高APIを使います: '+e.message); }
   try{
     const r=await fetch(apiUrl(lat,lon));
     const j=await r.json();
@@ -1312,8 +1325,12 @@ const SITES = {
             // baseRot は「公図の紙が真北からどれだけ傾いているか」の初期値（負が時計回り。未指定の物件は0）。
             kouzuPink:{url:'data/negura_kouzu.png', basePxScale:0.111984, centerLat:35.1116658, centerLon:139.0059894, baseRot:-13.97} },
 };
-let CURRENT_SITE = (function(){ try{ return localStorage.getItem('kouteisa_current_site')||'hannan'; }catch(e){ return 'hannan'; } })();
-let SITE = SITES[CURRENT_SITE] || SITES.hannan;
+// 開く物件: 共有URL → ?site= → 前回の選択 → negura
+let CURRENT_SITE=(()=>{
+  let saved=null; try{ saved=localStorage.getItem('kouteisa_current_site'); }catch(e){}
+  return [SHARED&&SHARED.site, new URLSearchParams(location.search).get('site'), saved].find(id=>id&&SITES[id]) || 'negura';
+})();
+let SITE = SITES[CURRENT_SITE];
 /* 調整パラメータ（localStorageに保存） */
 const SITE_KEY_LEGACY='kouteisa_site_adjust';   // 旧・単一物件時代のキー（函南のみ移行対象）
 function siteKey(){ return 'kouteisa_site_adjust_'+CURRENT_SITE; }
@@ -1324,12 +1341,12 @@ function loadSiteAdj(){
     if(raw){ const j=JSON.parse(raw); if(j&&j.lat) return j; }
     if(CURRENT_SITE==='hannan'){   // 旧キーからの一度きりの移行
       const legacy=JSON.parse(localStorage.getItem(SITE_KEY_LEGACY));
-      if(legacy&&legacy.lat){ try{localStorage.setItem(siteKey(),JSON.stringify(legacy));}catch(e){} return legacy; }
+      if(legacy&&legacy.lat){ lsSet(siteKey(),JSON.stringify(legacy)); return legacy; }
     }
     return defaultAdj();
   }catch(e){ return defaultAdj(); }
 }
-function saveSiteAdj(){try{localStorage.setItem(siteKey(),JSON.stringify(siteAdj));}catch(e){}}
+function saveSiteAdj(){ lsSet(siteKey(),JSON.stringify(siteAdj)); }
 let siteAdj=loadSiteAdj();
 let siteLatLngs=[];
 let siteAdjustMode=false;
@@ -1398,7 +1415,7 @@ function loadDeRegionAdj(region){
   }catch(e){}
   return defaultDeRegionAdj(region);
 }
-function saveDeRegionAdj(region){ try{ localStorage.setItem(deRegionAdjKey(region), JSON.stringify(deRegionAdj[region])); }catch(e){} }
+function saveDeRegionAdj(region){ lsSet(deRegionAdjKey(region), JSON.stringify(deRegionAdj[region])); }
 let deRegionAdj = { D:{lat:0,lon:0,rot:0,scale:1,axk:1}, E:{lat:0,lon:0,rot:0,scale:1,axk:1} };  // 起動時プレースホルダ（updateDeExtentUI()がSITE_XFORM確定後に必ず上書きする）
 let deAdjustMode = { D:false, E:false };
 // pts(ローカルm座標)をregionの現在のdeRegionAdjで緯度経度化する。buildSite()と違い面積正規化
@@ -2274,89 +2291,66 @@ function populateSiteSel(){
     sel.appendChild(opt);
   });
 }
-function switchSite(id){
-  if(!SITES[id] || id===CURRENT_SITE) return;
-  saveSiteAdj();   // 現在物件の配置を保存してから切替
+function switchSite(id){ if(SITES[id] && id!==CURRENT_SITE) activateSite(id); }
+/* ====== 物件の有効化 ======
+   開いた時・切り替えた時・共有URLを開いた時は、すべてこの1本を通る。物件ごとの状態を新設したら、ここでリセット／復元する（DESIGN.md §9）。
+   first＝ページを開いた時（直前の物件の配置を保存しない）。shared＝共有URLの中身（配置と測点を上書きする。閲覧モードなので保存されない） */
+function activateSite(id,{first=false, shared=null}={}){
+  if(!first) saveSiteAdj();   // 直前の物件の配置を保存してから切り替える
   CURRENT_SITE=id;
-  try{ localStorage.setItem('kouteisa_current_site',id); }catch(e){}
+  lsSet('kouteisa_current_site',id);
   SITE=SITES[id];
   siteAdj=loadSiteAdj();
-  // trueAreaOfPts()（applyDeSplitPercent/updateDeExtentUIが使う）はSITE_XFORMを要求するため、正式な
-  // drawSite()より前にここで一度確定させておく（buildSite()はSITE.shape/siteAdjだけの純計算＋
-  // SITE_XFORM設定という副作用のみで、描画はしない。下のdrawSite()が同じ入力から再計算するので
-  // 二重計算だが無害＝新物件のSITE.shape/siteAdjはこの後変わらない）。
-  buildSite();
-  resetCliffPoints();   // 測線の点を新しい敷地の近くへ戻す（前物件の座標が残る問題の修正）
-  updateKouzuToggleUI();   // 公図スキャン重ね表示：物件ごとに有無が違うのでトグルの表示/非表示とOFFへ戻す
-  subAreaVariant = SITE.subAreaSets ? (SITE.subAreaDefault||Object.keys(SITE.subAreaSets)[0]) : null;
-  areaSelectState=null;    // 「敷地全体」チェック状態も物件ごとにリセット（次回描画時にdefaultAreaSelectState()で作り直す）
-  planeFocusMode='low';    // 「面の選択」の注目先も物件ごとに低い面へ戻す
-  if(SITE.splitAxis) applyDeSplitPercent(50);   // XY分割は物件を切り替えるたび50%に戻す
-  // D/E個別調整：前物件の調整モードを引き継がない（残ると誤ってドラッグできてしまう＝事故る。
-  // 上のupdateKouzuToggleUI()がkouzuAdjustModeをリセットしているのと同じ扱い）。DOM側（ボタン文言・
-  // パネル表示・地図上のハンドル）も合わせて戻す。
+  if(shared && shared.s) siteAdj={lat:+shared.s[0],lon:+shared.s[1],rot:+shared.s[2],scale:+shared.s[3]};
+  siteLatLngs=buildSite();   // SITE_XFORM を先に確定する（面積表示が使う）
+  // 直前の物件の状態を残さない。調整モードは持ち越すと切替先がいきなりドラッグ可能になり、誤ドラッグが保存される
   deAdjustMode={D:false,E:false};
   ['D','E'].forEach(region=>{
     const btn=document.getElementById('deAdjBtn_'+region); if(btn) btn.textContent=region+'区画を調整';
     const ctrl=document.getElementById('deCtrl_'+region); if(ctrl) ctrl.style.display='none';
   });
   deHandleLayer.clearLayers();
-  // 2026-09-19：「敷地を調整」モードそのものも物件ごとの状態。すぐ上のD/E個別調整(deAdjustMode)と
-  // updateKouzuToggleUI()のkouzuAdjustModeは同じ理由で既にリセット済みだったのに、siteAdjustModeだけが
-  // 漏れていた（同じ「switchSite()がリセットし忘れる」機構＝DESIGN.md §9 の4件目）。調整中のまま物件を
-  // 切り替えると、新物件の敷地ポリゴンがいきなりドラッグ可能・参照地番の破線つきで出てしまい、
-  // 誤ドラッグで新物件の配置が壊れてlocalStorageへ自動保存される（＝D/Eで警戒したのと同じ事故）。
-  // drawSite()より前に置くこと（drawSiteRefs()がこのフラグを見る）。
   siteAdjustMode=false;
   const sAdjBtn=document.getElementById('siteAdjBtn'); if(sAdjBtn) sAdjBtn.textContent='敷地を調整';
   const sAdjCtrl=document.getElementById('siteCtrl'); if(sAdjCtrl) sAdjCtrl.style.display='none';
   siteRefLayer.clearLayers(); map.removeLayer(siteRefLayer);
-  // ヨコテン：📏距離計測の描かれた実測線も前物件のものが地図に残っていた（同じ機構）。
-  // 道具の武装状態(measureActive)はタブ・物件を横断する道具なので維持し、描画だけを消す。
-  clearMeasure();
-  // D/E面積表示パネル：SITE_XFORM確定後（上のbuildSite()の後）に呼ぶこと。物件ごとに有無が違うので
-  // 表示/非表示を切り替える。updateSubAreaToggleUI()（#deAccuracyHintの文言を
-  // SITE.subAreaSets.DEから生成する）より前に置き、新物件の値が確定してから読ませる。
-  updateDeExtentUI();
-  updateSubAreaToggleUI();
-  clearBand();      // 帯・セル・結果をリセット
-  // 2026-08-21：clearBand()はbandLayerの中身を空にするが、showCliffOnFlatトグル自体はONのまま
-  // 残ってしまう（見た目は空レイヤーなので実害はほぼ無いが、新物件でまだ2H影響帯を生成していないのに
-  // ボタンが「重ねて表示中」の見た目のままになるのは紛らわしい）。物件ごとの状態として明示的に戻す。
-  showCliffOnFlat=false; map.removeLayer(bandLayer); updateCliffOverlayBtnUI();
-  clearFlat(false); // 平坦度グリッド・結果をリセット（FLAT_PLANESの物件別保存は下のloadFlatPlanes()に任せる）
-  // 断面図の選択点(picks)・サンプル(SAMPLES)・確定済み崖線(confirmedCliffs)も物件ごとの状態。
-  // clearBand()はこれらを触っておらず、POINTS同様に前物件のデータが残ったまま次の物件に持ち越されて
-  // いた（ヨコテン：同じ「switchSite()がリセットし忘れる」機構での別インスタンス。2026-08-17発見）。
-  picks=[]; SAMPLES=[]; clearConfirmed();
-  // 2026-08-21：上のpicks/SAMPLES/confirmedCliffsは2026-08-17に修正済みだったが、それらの「地図上の
-  // 見た目」を描くcliffLayer（崖上端・崖下端・2H影響ライン到達点のマーカー）はクリアされておらず、
-  // 前物件の崖判定マーカーが地図に残ったまま次の物件へ持ち越されていた（同じ「switchSite()がリセット
-  // し忘れる」機構の再発。resetSectionState()新設時のヨコテン点検で発見・docs/BUGLOG.md参照）。
-  cliffLayer.clearLayers();
-  // ポイント指定（項目2・2026-08-21）も物件ごとの状態。上と同じ「switchSite()がリセットし忘れる」
-  // 機構の再発を避けるため、新設時点からここでリセット対象に含めておく。
-  pointPick=null; drawPointPickOnMap(); setChartClickMode('point');
-  if(!document.getElementById('section').classList.contains('hidden')){ drawChart(); updateReadout(); }
-  flatRefLayer.clearLayers();
-  flatRef=loadFlatRef();   // 新物件の基準点を復元（無ければnull）
-  drawFlatRef();
-  loadFlatPlanes(); updatePlanesUI();   // 2つの基準面（低い面/高い面）も物件別に復元
-  REF_LINE=loadRefLine(); refLinePts=[]; refLineMode=false; drawRefLine(); updateRefLineUI();   // 基準線（道路沿い）も物件別に復元。switchSite()はリセット忘れの常習箇所（DESIGN.md §9）
+  clearMeasure();          // 📏の実測線（道具の武装状態は物件を横断するので維持する）
+  resetSectionState();     // 断面図・崖・帯・ポイント指定
+  clearConfirmed();
+  showCliffOnFlat=false; updateCliffOverlayBtnUI();
+  if(TOOL==='cliff') map.addLayer(bandLayer); else map.removeLayer(bandLayer);
+  clearFlat(false);        // 平坦度の格子（下の分割%の適用が前の物件の格子を使わないよう、先に消す）
+  // この物件の状態を作る
+  subAreaVariant = SITE.subAreaSets ? (SITE.subAreaDefault||Object.keys(SITE.subAreaSets)[0]) : null;
+  areaSelectState=null; planeFocusMode='low';
+  resetCliffPoints();      // 測線の点は敷地の近くの仮位置（未配置）へ
+  if(shared) [['top',shared.a],['bottom',shared.b]].forEach(([k,v])=>{ if(v){ POINTS[k].placed=true; setPoint(k,+v[0],+v[1],false); } });
+  updateKouzuToggleUI();
   drawSite();
-  map.setView([siteAdj.lat,siteAdj.lon], map.getZoom());
+  if(SITE.splitAxis) applyDeSplitPercent(50);
+  updateDeExtentUI();      // SITE_XFORM 確定後。updateSubAreaToggleUI() より先
+  updateSubAreaToggleUI();
+  flatRef=loadFlatRef(); drawFlatRef();
+  loadFlatPlanes(); updatePlanesUI();
+  REF_LINE=loadRefLine(); refLinePts=[]; refLineMode=false; drawRefLine(); updateRefLineUI();
+  map.fitBounds(siteLatLngs.map(p=>[p.lat,p.lon]), {padding:[30,30], maxZoom:19, animate:false});
   populateSiteSel();
+  recompute();
 }
 
 /* ====== 2H影響帯（敷地×崖、1m刻み・レンジ） ====== */
-async function sampleSectionLL(A,B,step){
+// 断面の点列：A→Bを step 間隔（終点を含む）で区切り、標高タイルから読む。欠測点は除く（asked=区切った点数）。
+// 測線の断面は DEM.smooth（双線形）・終点まで。帯は BAND_SAMPLING＝旧来と同じ値・同じ点列: 帯の検出 detectCore() は平滑化の
+// 窓が広く、双線形の値を入れると二重にならされて崖を落とす。帯を js/cliff-core.js へ切り替える時にこの指定をやめる
+const BAND_SAMPLING={read:DEM.nearest, toEnd:false};
+async function sampleSectionLL(A,B,step,{read=DEM.smooth, toEnd=true}={}){
   const total=haversine(A,B); const n=Math.max(2,Math.floor(total/step));
   const pts=[];
   for(let i=0;i<=n;i++){const f=Math.min(1,(i*step)/total);pts.push({dist:f*total,lat:A.lat+(B.lat-A.lat)*f,lon:A.lon+(B.lon-A.lon)*f});}
-  let idx=0; const CONC=8;
-  const run=async()=>{let i;while((i=idx++)<pts.length){pts[i].elev=await fetchOne(pts[i].lat,pts[i].lon);}};
-  await Promise.all(Array.from({length:CONC},run));
-  return pts.filter(p=>p.elev!=null);
+  if(toEnd && pts[pts.length-1].dist<total-1e-6) pts.push({dist:total,lat:B.lat,lon:B.lon});
+  await DEM.prepare({latMin:Math.min(A.lat,B.lat), latMax:Math.max(A.lat,B.lat), lonMin:Math.min(A.lon,B.lon), lonMax:Math.max(A.lon,B.lon)});
+  pts.forEach(p=>{ p.elev=read(p.lat,p.lon).v; });
+  return Object.assign(pts.filter(p=>p.elev!=null), {asked:pts.length});
 }
 function pointInPoly(e,n,poly){ // poly: [{e,n}]
   let inside=false;
@@ -2482,6 +2476,8 @@ async function generateBand(){
   if(siteLatLngs.length<3){alert('先に敷地を配置してください。');return;}
   const useRefLine = !!(REF_LINE.a && REF_LINE.b);   // 基準線が指定済みならそちらを優先（2026-08-22追加）
   const A=POINTS.top, B=POINTS.bottom;            // 測線は「向き」だけ使用（位置は無視）。基準線が無い時のフォールバック
+  // 置いていない仮の点の向きでは計算しない（向きが合わないと崖を見落として使える面積が広く出る）
+  if(!useRefLine && !(A.placed && B.placed)){alert('先に地図を2回クリックして、崖を横断する向きに測線を置いてください（または基準線を指定してください）。');return;}
   if(!useRefLine && haversine(A,B)<3){alert('測線が短すぎます。崖を横断する“向き”に測線を置いてください（位置は敷地基準で無視します）。');return;}
   const mul=parseFloat(document.getElementById('pMul').value)||2;
   let step=Math.max(0.5,parseFloat(document.getElementById('pStep').value)||0.5);
@@ -2552,7 +2548,7 @@ async function generateBand(){
       for(let b=bMin;b<=bMax+1e-6;b+=1.0){
         const startLL=toLL(aStart*De+b*Fe, aStart*Dn+b*Fn);
         const endLL  =toLL(aEnd*De+b*Fe,   aEnd*Dn+b*Fn);
-        const samples=await sampleSectionLL(startLL,endLL,step);
+        const samples=await sampleSectionLL(startLL,endLL,step,BAND_SAMPLING);
         cnt++; if(prog) prog.textContent=`生成中 ${cnt}/${nStrip+1} 本`;
         document.getElementById('loadingMsg').textContent=`がけ条例 該当範囲を計算中… ${cnt}/${nStrip+1} 断面`;
         const rec={samples,startLL,endLL};
@@ -2564,7 +2560,8 @@ async function generateBand(){
         if(!rec.base && !rec.cyan) rec.none=true;
         BAND_STRIPS.push(rec);
       }
-    } finally { hideLoading(); }
+    } catch(e){ alert(e.message); clearBand(); return; }
+    finally { hideLoading(); }
     drawBand();
     BAND_DONE=true; measureLayer.clearLayers();
     const rc=BAND_STRIPS.filter(s=>s.base).length, cc=BAND_STRIPS.filter(s=>s.cyan).length;
@@ -2639,7 +2636,7 @@ async function generateBand(){
     for(let b=bMin;b<=bMax+1e-6;b+=1.0){
       const startLL=toLL(aStart*De+b*Fe, aStart*Dn+b*Fn);
       const endLL  =toLL(aEnd*De+b*Fe,   aEnd*Dn+b*Fn);
-      const samples=await sampleSectionLL(startLL,endLL,step);
+      const samples=await sampleSectionLL(startLL,endLL,step,BAND_SAMPLING);
       cnt++; if(prog) prog.textContent=`生成中 ${cnt}/${nStrip+1} 本`;
       document.getElementById('loadingMsg').textContent=`がけ条例 該当範囲を計算中… ${cnt}/${nStrip+1} 断面`;
       const rec={samples,startLL,endLL};
@@ -2659,7 +2656,8 @@ async function generateBand(){
       if(!rec.base && !rec.cyan) rec.none=true;
       BAND_STRIPS.push(rec);
     }
-  } finally { hideLoading(); }
+  } catch(e){ alert(e.message); clearBand(); return; }
+  finally { hideLoading(); }
   drawBand();
   BAND_DONE=true; measureLayer.clearLayers();
   const rc2=BAND_STRIPS.filter(s=>s.base).length, cc2=BAND_STRIPS.filter(s=>s.cyan).length;
@@ -2770,21 +2768,23 @@ function addSel(p,txt,color){
   L.marker([p.lat,p.lon],{icon:L.divIcon({html:`<div style="width:13px;height:13px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 4px #000"></div>`,className:'dot-icon',iconSize:[13,13],iconAnchor:[6,6]}),zIndexOffset:1500}).addTo(selLayer)
    .bindTooltip(txt,{permanent:true,direction:'top',offset:[0,-6]});
 }
-/* ====== 帯の断面が「検出に使った崖」をチャートへそのまま渡す（2026-10-08・B2） ======
-   以前は断面を開くたびに runAuto()＝その断面の全区間に detectCore() を掛け直していたため、帯が使った
-   detectStripSide()（土地の縁で片側に切り・谷で打切り）とは別の崖を拾うことがあった（函南: 崖ヘリ点が最大10.5mずれ・
-   H差>0.5mが23/35本。保存呼び出し／共有URL復元では再サンプリング後に全線を判定し直すため全35本でH=23〜25mと、
-   帯の16〜22mからずれた）。同じ崖を2つの実装で求めない＝帯が使った foot（崖下端）／crest（Hの最高部）をそのまま picks にする。
+/* ====== 帯の断面が「検出に使った崖」をチャートへそのまま渡す ======
+   帯の断面は判定し直さず、帯が使った崖下端(foot)／Hの最高部(crest)をそのまま CLIFFS にする（同じ崖を2つの実装で求めると食い違う）。
    ・生成直後の断面：strip.foot/crest（赤は strip 直下・シアンは strip.cyan 内）が検出に使ったサンプルそのもの
    ・復元した断面（保存呼び出し・8要素の共有URL）：footLL/crestLL（座標）だけを持つ。断面を再サンプリングした点列の
      最近傍サンプルへ吸着させ、foot/crest を strip に書き戻す（以後は生成直後と同じ扱い）
-   ・崖の座標を持たない断面（4要素の古い共有URL等）：従来どおり runAuto()（全区間の自動判定）へ戻す */
-function stripCliff(st){
-  const red = (st.foot&&st.crest) ? st : null;
-  const cy  = (st.cyan&&st.cyan.foot&&st.cyan.crest) ? st.cyan : null;
-  const use = red||cy;   // 赤・シアン両方ある断面（両崖モード）は赤を優先する
-  if(!use) return null;
-  return {kind:(red?'red':'cyan'), both:!!(st.base&&st.cyan), foot:use.foot, crest:use.crest, status:use.detStatus||'ok', ext:use.ext||null};
+   ・崖の座標を持たない断面（4要素の古い共有URL等）：runAuto()（その断面の全区間の自動判定） */
+// 表示中の断面(SAMPLES===st.samples)に対する帯の崖（赤→シアンの順）
+function bandCliffs(st){
+  return [['red',st],['cyan',st.cyan]].filter(([,o])=>o&&o.foot&&o.crest).map(([band,o])=>{
+    const foot=SAMPLES.indexOf(o.foot), crest=SAMPLES.indexOf(o.crest);
+    return {foot, crest, dir:crest>foot?1:-1, H:o.crest.elev-o.foot.elev, short:o.detStatus==='short', band, ext:o.ext};
+  });
+}
+// 帯の崖を下端の順に並べ、赤（敷地が崖の下）があれば赤を、無ければシアンを選ぶ
+function showBandCliffs(st){
+  CLIFFS=bandCliffs(st).sort((a,b)=>a.foot-b.foot);
+  selectCliff(Math.max(0, CLIFFS.findIndex(c=>c.band==='red')));
 }
 function resolveStripCliffSamples(st){
   if(!st.samples||st.samples.length<2) return;
@@ -2800,33 +2800,36 @@ function resolveStripCliffSamples(st){
     if(f && c && c.elev>f.elev){ o.foot=f; o.crest=c; }   // 崖下端より上端が高い時だけ（H>0）
   });
 }
-function applyBandCliff(sc){
-  cliffMode='auto';
-  picks=[sampleToPick(sc.foot), sampleToPick(sc.crest)];
-  autoDet={status:sc.status, base:sc.foot, q:sc.crest, uTop:sc.crest, H:sc.crest.elev-sc.foot.elev, fromBand:true};
-  drawChart(); updateReadout(); drawCliff(); recompute();
-}
 async function showStripSection(i){
   const st=BAND_STRIPS[i]; if(!st) return;
   curStrip=i;
-  chartFullView=false;   // 新しい断面では毎回、崖に自動フォーカスした窓から見せる
+  const seq=++sectionSeq;
+  chartZoom=false;
   if(!st.samples){   // 共有モード等：その断面だけ標高を取得
     showLoading('断面を取得中…');
     const step=Math.max(0.5,parseFloat(document.getElementById('pStep').value)||0.5);
-    try{ st.samples=await sampleSectionLL(st.startLL,st.endLL,step); } finally{ hideLoading(); }
-    if(curStrip!==i) return;   // 取得待ちの間に別の断面へ切り替えられた（古い断面で新しい断面の表示を上書きしない）
+    try{ st.samples=await sampleSectionLL(st.startLL,st.endLL,step,BAND_SAMPLING); }
+    catch(e){ alert(e.message); return; }
+    finally{ hideLoading(); }
+    if(seq!==sectionSeq) return;   // 取得待ちの間に別の断面へ切り替えられた（古い断面で新しい断面の表示を上書きしない）
   }
   if(!st.samples||st.samples.length<3) return;
-  SAMPLES=st.samples; picks=[];
-  await detectSectionHsrc(SAMPLES);   // 帯の断面も同じくDEM解像度に合わせて表示を均す（yokoten）
-  if(curStrip!==i) return;   // 同上（←→キーの連打で取得が重なっても、最後に選んだ断面だけを描く）
-  SAMPLES=st.samples;        // 取得待ちの間に別の断面の取得が終わってSAMPLESを書き換えていても、この断面へ戻す
+  SAMPLES=st.samples;
+  gapRatio=1-SAMPLES.length/SAMPLES.asked;
   document.getElementById('section').classList.remove('hidden');
   setTimeout(()=>map.invalidateSize(),60);
   resolveStripCliffSamples(st);
-  const sc=stripCliff(st);
-  if(sc) applyBandCliff(sc);   // 帯が検出に使った崖をそのまま表示（B2）
-  else runAuto();              // 崖の座標を持たない断面（4要素の古い共有URL等）は従来どおり全区間を自動判定（崖周辺にウィンドウ表示）
+  const cliffs=bandCliffs(st), red=cliffs.find(c=>c.band==='red'), main=red||cliffs[0];
+  // 帯の崖を表示している時は、どちらの側（赤＝崖上側／シアン＝崖下側）の判定かを添える。
+  // 崖が土地の内側へ続いていたので断面を延ばして判定し直した断面は、その旨とHの変化も添える。
+  // 文言はチャートより先に書く（ヘッダーが折り返すと箱の高さが変わる）
+  const scNote = !main ? '' : (cliffs.length>1 ? '（帯の崖上側（赤）の判定を表示。崖下側（シアン）にも帯あり）'
+                                               : `（帯の${red?'崖上側（赤）':'崖下側（シアン）'}の判定を表示）`);
+  const ext=main&&main.ext;
+  const extNote = (ext && ext.adopted && ext.H1>ext.H0+0.05) ? `／土地の内側へ${ext.m.toFixed(0)}m延ばして判定（H ${ext.H0.toFixed(1)}→${ext.H1.toFixed(1)}m）` : '';
+  document.getElementById('secProg').textContent=`断面 #${i+1} ／ ${BAND_STRIPS.length}（←→キーで切替）${scNote}${extNote}`;
+  if(main) showBandCliffs(st);   // 帯が検出に使った崖をそのまま表示
+  else runAuto();                // 崖の座標を持たない断面（4要素の古い共有URL等）は全区間を自動判定
   // 地図：選択断面のハイライト（敷地内）＋表示窓の始点/終点
   selLayer.clearLayers();
   const clip=clipToSite(st.startLL,st.endLL);
@@ -2839,12 +2842,6 @@ async function showStripSection(i){
     const at=d=>{let n=SAMPLES[0],md=Infinity;SAMPLES.forEach(p=>{const dd=Math.abs(p.dist-d);if(dd<md){md=dd;n=p;}});return n;};
     addSel(at(win[0]),'断面始点',COL.start); addSel(at(win[1]),'断面終点',COL.end);
   }else{ addSel(SAMPLES[0],'断面始点',COL.start); addSel(SAMPLES[SAMPLES.length-1],'断面終点',COL.end); }
-  // 帯の崖を表示している時は、どちらの側（赤＝崖上側／シアン＝崖下側）の判定かを添える
-  const scNote = !sc ? '' : (sc.both ? '（帯の崖上側（赤）の判定を表示。崖下側（シアン）にも帯あり）'
-                                   : `（帯の${sc.kind==='red'?'崖上側（赤）':'崖下側（シアン）'}の判定を表示）`);
-  // B5：崖が土地の内側へ続いていたので断面を延ばして判定し直した断面は、その旨とHの変化を添える（以前の表示とHが違う理由が画面で追える）
-  const extNote = (sc && sc.ext && sc.ext.adopted && sc.ext.H1>sc.ext.H0+0.05) ? `／土地の内側へ${sc.ext.m.toFixed(0)}m延ばして判定（H ${sc.ext.H0.toFixed(1)}→${sc.ext.H1.toFixed(1)}m）` : '';
-  document.getElementById('secProg').textContent=`断面 #${i+1} ／ ${BAND_STRIPS.length}（←→キーで切替）${scNote}${extNote}`;
 }
 /* 帯の1本分の座標列（共有URLと自動保存のL/L2の1要素）の書式。書き手は bandLine()、読み手は parseBandLine() の
    1組だけ（shareURL()・saveBandAuto()・buildSharedBand() はここを通る）。
@@ -2944,7 +2941,7 @@ function saveBandAuto(){
   // 同じ「孤立1件はそもそも保存しない」ゲートにより実際は0件保存なのに"1本"とラベルへ出る食い違いが
   // 起きうる。実装時のレビューで発見・修正）。
   const rec={ L, L2, dirLabel, savedAt:new Date().toISOString(), redCount:L.length, cyanCount:L2.length };
-  try{ localStorage.setItem(bandAutoKey(), JSON.stringify(rec)); }catch(e){}
+  lsSet(bandAutoKey(), JSON.stringify(rec));
 }
 function bandAutoLabel(rec){
   const d=new Date(rec.savedAt);
@@ -3004,10 +3001,8 @@ function flatGridSig(){
 
 function flatRefKey(){ return 'kouteisa_flatref_'+CURRENT_SITE; }
 function saveFlatRef(){
-  try{
-    if(flatRef) localStorage.setItem(flatRefKey(), JSON.stringify(flatRef));
-    else localStorage.removeItem(flatRefKey());
-  }catch(e){}
+  if(flatRef) lsSet(flatRefKey(), JSON.stringify(flatRef));
+  else lsRemove(flatRefKey());
 }
 function loadFlatRef(){
   try{
@@ -3130,7 +3125,7 @@ function recomputeFlatOnly(){
 let FLAT_PLANES={low:null, high:null};   // それぞれ実在の標高点(lat/lon/elev)。未設定はnull
 let ACTIVE_PLANE='low';   // 地図に表示中の面（'low'|'high'）
 function flatPlanesKey(){ return 'kouteisa_flatplanes_'+CURRENT_SITE; }
-function saveFlatPlanes(){ try{ localStorage.setItem(flatPlanesKey(), JSON.stringify({planes:FLAT_PLANES, active:ACTIVE_PLANE})); }catch(e){} }
+function saveFlatPlanes(){ lsSet(flatPlanesKey(), JSON.stringify({planes:FLAT_PLANES, active:ACTIVE_PLANE})); }
 function loadFlatPlanes(){
   try{
     const v=JSON.parse(localStorage.getItem(flatPlanesKey()));
@@ -3209,7 +3204,7 @@ let cdeAnchor=null;   // {lat,lon,elev}
 let cdeAnchorMode=false;   // 地図クリック待ちモード中か
 const CDE_ANCHOR_WINDOW_M=1;   // 目印点の標高から±何mのセルだけを探索対象にするか（2026-08-20：3mだとC+D+E内の21.4〜24.2m全体を飲み込みグローバル探索と同値に収束したため1mへ狭めた）
 function cdeAnchorKey(){ return 'kouteisa_cde_anchor_'+CURRENT_SITE; }
-function saveCdeAnchor(){ try{ if(cdeAnchor) localStorage.setItem(cdeAnchorKey(), JSON.stringify(cdeAnchor)); else localStorage.removeItem(cdeAnchorKey()); }catch(e){} }
+function saveCdeAnchor(){ if(cdeAnchor) lsSet(cdeAnchorKey(), JSON.stringify(cdeAnchor)); else lsRemove(cdeAnchorKey()); }
 function loadCdeAnchor(){
   // 2026-08-20：数値直接指定（setCdeAnchorByElev）はlat=nullで保存されるため、有効判定はelevの
   // 有無で行う（lat!=nullだけで見ると数値指定分がロード時に無効判定され消えてしまう）。
@@ -3228,7 +3223,7 @@ let REF_LINE={a:null, b:null};   // 道路沿いの2点。各{lat,lon}。物件�
 let refLineMode=false;           // 武装中（地図クリック待ち）か
 let refLinePts=[];               // 武装中に収集中の点（0〜1個）
 function refLineKey(){ return 'kouteisa_refline_'+CURRENT_SITE; }
-function saveRefLine(){ try{ if(REF_LINE.a && REF_LINE.b) localStorage.setItem(refLineKey(), JSON.stringify(REF_LINE)); else localStorage.removeItem(refLineKey()); }catch(e){} }
+function saveRefLine(){ if(REF_LINE.a && REF_LINE.b) lsSet(refLineKey(), JSON.stringify(REF_LINE)); else lsRemove(refLineKey()); }
 function loadRefLine(){
   try{ const raw=localStorage.getItem(refLineKey()); if(raw){ const j=JSON.parse(raw); if(j&&j.a&&j.b) return j; } }catch(e){}
   return {a:null,b:null};
@@ -4502,6 +4497,14 @@ function angleOf(c){
 }
 function drawCliff(){
   cliffLayer.clearLayers();
+  // 断面の崖はすべて地図にも出す（下端・上端・両側の2H点）。ラベルを付けるのは選択中の崖だけ
+  CLIFFS.forEach((cl,i)=>{
+    if(cliffMode==='auto' && i===selCliff) return;
+    const c=cliffShape(cl);
+    L.polyline([[c.top.lat,c.top.lon],[c.bottom.lat,c.bottom.lon]],{color:'#ffb020',weight:3,opacity:.7}).addTo(cliffLayer);
+    [[c.top,COL.top],[c.bottom,COL.bottom]].forEach(([p,col])=>L.circleMarker([p.lat,p.lon],{radius:4,color:'#fff',weight:1,fillColor:col,fillOpacity:1}).addTo(cliffLayer));
+    drawTwoHOnMap(cliffLayer, c, twoHBoth(c), null, false, true);
+  });
   const c=getCliff(); if(!c) return;
   const ang=angleOf(c);
   const isCliff=isCliffPair(c,ang);
@@ -4517,9 +4520,15 @@ function drawCliff(){
 // 崖下端から崖下側・崖上側の2H到達点を地図レイヤーへ描く（drawCliff＝プレビュー／confirmCliff＝確定 の共通部品）。
 // emph＝強調する側（emphasizedTwoHSide()。帯の断面なら敷地のある側）。強調する側は太い点線＋大きな点、反対側は細く淡く。null なら両側同じ強さ。
 // 点には options.twoHSide/twoHStrong を持たせる（検査が実際に置かれた点を読む）。withLabel＝ラベルを付ける（プレビューのみ）
-function drawTwoHOnMap(layer, c, both, emph, withLabel){
+// other=選択中でない崖（細く小さく。検査が選択中の2H点と取り違えないよう twoHOther を持たせる）
+function drawTwoHOnMap(layer, c, both, emph, withLabel, other){
   TWOH_SIDES.forEach(([side,name])=>{
     const p=both[side], strong=(emph==null||emph===side);
+    if(other){
+      L.polyline([[c.bottom.lat,c.bottom.lon],[p.lat,p.lon]],{color:'#ff3b6b',weight:1.5,dashArray:'3,6',opacity:.55}).addTo(layer);
+      L.circleMarker([p.lat,p.lon],{radius:3,color:'#fff',weight:1,fillColor:'#ff3b6b',fillOpacity:.8,twoHOther:side}).addTo(layer);
+      return;
+    }
     L.polyline([[c.bottom.lat,c.bottom.lon],[p.lat,p.lon]], strong
       ? {color:'#ff3b6b',weight:4,dashArray:'1,8',lineCap:'round',opacity:.95}
       : {color:'#ff3b6b',weight:2,dashArray:'4,6',opacity:.5}).addTo(layer);
@@ -4566,7 +4575,7 @@ function updateResults(){
     vEl.className='verdict warn';
     const st=autoDet&&autoDet.status;
     if(st==='none')
-      vEl.innerHTML='この断面では u(x) 上に「30度超・H2m超」の有効な崖を抽出できませんでした。測線の向き（崖に直交）・位置を見直すか、グラフをクリックして手動指定してください。';
+      vEl.innerHTML='この断面に30度超・2m超のがけはありません。崖をまたぐ向き（崖に直交）に測線を置き直すか、グラフをクリックして手動指定してください。';
     else if(st==='few')
       vEl.innerHTML='有効な標高点が少なく判定できません。サンプル間隔を細かく、または測線を長くしてください。';
     else
@@ -4618,20 +4627,24 @@ function buildSummary(){
   const p10=parseFloat(document.getElementById('p10').value)||10;
   const f=(x,d=1)=>x==null?'未取得':(+x).toFixed(d);
   let body;
-  if(!c && confirmedCliffs.length===0){
-    body=`（断面図を作成すると、崖下端・崖上端・H・2H影響ライン が自動判定で入ります）`;
+  // 表示中の断面の崖は全部並べる（手動指定中は指定した2点）
+  const sec=cliffMode==='auto' ? CLIFFS.map((cl,i)=>({c:cliffShape(cl), head:`崖${cliffNo(i)}（${cl.band?'帯の判定':'自動判定'}${i===selCliff?'・選択中':''}）`}))
+          : (c ? [{c, head:'手動で指定した崖'}] : []);
+  if(!sec.length && confirmedCliffs.length===0){
+    body = SAMPLES.length>2 ? '（この断面に30度超・2m超のがけはありません）'
+                            : '（断面図を作成すると、崖下端・崖上端・H・2H影響ライン が自動判定で入ります）';
   }else{
     const lines=[];
-    const cur = c ? (()=>{const dx=Math.abs(c.top.dist-c.bottom.dist);const sens=sensitivity(c);const ang=dx>0?deg(Math.atan2(c.H,dx)):90;const conf=confidence(c,ang,sens);const b2=twoHBoth(c,mul);return {top:c.top,bottom:c.bottom,H:c.H,twoH:b2.twoH,dx,sens,conf,endDown:b2.down,endUp:b2.up};})() : null;
-    const list = confirmedCliffs.length? confirmedCliffs : (cur?[cur]:[]);
-    list.forEach((x,i)=>{
+    const entry=({c,head})=>{const dx=Math.abs(c.top.dist-c.bottom.dist);const sens=sensitivity(c);const ang=dx>0?deg(Math.atan2(c.H,dx)):90;const conf=confidence(c,ang,sens);const b2=twoHBoth(c,mul);return {head,top:c.top,bottom:c.bottom,H:c.H,twoH:b2.twoH,dx,sens,conf,endDown:b2.down,endUp:b2.up};};
+    const list = confirmedCliffs.map((x,i)=>({...x, head:`確定${i+1}`})).concat(sec.map(entry));
+    list.forEach(x=>{
       const dx=x.dx!=null?x.dx:Math.abs(x.top.dist-x.bottom.dist);
       const ang=dx>0?deg(Math.atan2(x.H,dx)):90;
       const extra = x.sens?`\n  信頼度:${x.conf.rank} / H感度:${f(x.sens.minH)}–${f(x.sens.maxH)}m（2H ${f(x.sens.min2H,0)}–${f(x.sens.max2H,0)}m）`:'';
       // 2H到達点は崖下端から崖下側・崖上側の両方（B1。twoHBoth()が求めた点。確定した崖は確定時の点）
       const ends = (x.endDown && x.endUp) ? `\n  2H到達点 崖下側 lat:${x.endDown.lat.toFixed(7)} lon:${x.endDown.lon.toFixed(7)} ／ 崖上側 lat:${x.endUp.lat.toFixed(7)} lon:${x.endUp.lon.toFixed(7)}` : '';
       lines.push(
-`断面${i+1}（${confirmedCliffs.length?'確定':(cliffMode==='auto'?autoModeText(false):'手動補正')}）:
+`${x.head}:
   崖上端 lat:${x.top.lat.toFixed(7)} lon:${x.top.lon.toFixed(7)} 標高:${f(x.top.elev)}m
   崖下端 lat:${x.bottom.lat.toFixed(7)} lon:${x.bottom.lon.toFixed(7)} 標高:${f(x.bottom.elev)}m
   崖高H:${f(x.H)}m / 平均勾配:${f(ang)}° / 2H影響ライン:${f(x.twoH)}m（崖下端から水平・崖下側と崖上側の両方・要対策範囲）${ends}${extra}`);
@@ -4666,22 +4679,19 @@ function copySummary(){
     const btn=event.target;const o=btn.textContent;btn.textContent='コピーしました';setTimeout(()=>btn.textContent=o,1200);
   }).catch(()=>document.execCommand('copy'));
 }
-function resetAll(){
-  picks=[]; SAMPLES=[]; clearConfirmed(); BAND_STRIPS=[]; BAND_DONE=false; curStrip=-1;
-  cliffLayer.clearLayers(); bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
-  const br=document.getElementById('bandResult'); if(br){br.style.display='none';br.textContent='';}
-  drawChart(); updateReadout(); recompute();
-}
-['pH','pMul','p10'].forEach(id=>document.getElementById(id).addEventListener('input',()=>{recompute();drawCliff();}));
-['pAng','pWin','pExcl'].forEach(id=>document.getElementById(id).addEventListener('input',()=>{
+function resetAll(){ clearConfirmed(); resetSectionState(); }
+['pMul','p10'].forEach(id=>document.getElementById(id).addEventListener('input',()=>renderSection()));
+['pH','pAng','pWin','pExcl'].forEach(id=>document.getElementById(id).addEventListener('input',()=>{
   // 帯の断面を開いている間は帯の判定のまま（resetToAuto参照。判定パラメータを変えても帯は再生成するまで変わらない）
-  if(SAMPLES.length>2 && cliffMode==='auto') resetToAuto(); else {recompute();drawCliff();}
+  if(SAMPLES.length>2 && cliffMode==='auto') resetToAuto(); else renderSection();
 }));
 
 /* ====== 断面図 ====== */
 let SAMPLES=[], picks=[], SCAL=null;
+let CLIFFS=[];          // 表示中の断面の崖（下端の順）。{foot,crest(SAMPLESの添字), dir, H, short, band?:'red'|'cyan'}
+let selCliff=-1;        // 選択中の崖（CLIFFSの添字）
 let cliffMode='auto';   // 'auto' | 'manual'
-let autoDet=null;       // 直近の自動判定 {base, top, H}
+let autoDet=null;       // 選択中の自動判定 {status, base, q, H, fromBand}
 let gapRatio=0;         // DEM欠測率
 let chartClickMode='point';   // 断面図チャートの1クリックの意味。'point'(既定)=ポイント指定 | 'angle'=2点間の角度を測定（既存機能）2026-08-21項目2
 let pointPick=null;           // chartClickMode==='point'で選んだ1点 {dist,elev,lat,lon}。picks/cliffModeとは独立＝崖判定に一切影響しない
@@ -4693,8 +4703,8 @@ function smoothSeries(z,win){
   for(let i=0;i<z.length;i++){let s=0,c=0;for(let j=i-h;j<=i+h;j++){if(j>=0&&j<z.length){s+=z[j];c++;}}r.push(s/c);}
   return r;
 }
-/* 崖下端=u(x)の有効局所最小、崖上端=その先の有効局所最大、H=一体区間の最高部−下端 */
-function detectCliff(){ return detectCore(SAMPLES); }
+/* 帯の片側の崖検出（detectStripCliff）だけが使う。断面図の崖は js/cliff-core.js（全崖・両向き）。
+   崖下端=u(x)の有効局所最小、崖上端=その先の有効局所最大、H=一体区間の最高部−下端 */
 function detectCore(samples){
   const n=samples.length;
   if(n<5) return {status:'few'};
@@ -4745,31 +4755,41 @@ function detectCore(samples){
   return {status:'none', P, m, lowAtStart};
 }
 function sampleToPick(s){return {dist:s.dist,elev:s.elev,lat:s.lat,lon:s.lon};}
-function runAuto(){
-  cliffMode='auto';
-  const det=detectCliff();
-  autoDet=det;
-  if(det && (det.status==='ok'||det.status==='short') && det.baseK!=null){
-    autoDet.base=SAMPLES[det.P[det.baseK].si];
-    autoDet.q   =SAMPLES[det.P[det.qK].si];     // H算定最高部Q（上側pick）
-    autoDet.uTop=SAMPLES[det.P[det.topK].si];   // 法肩U（u局所最大）
-    picks=[sampleToPick(autoDet.base), sampleToPick(autoDet.q)];
-    const c=getCliff(); if(c) autoDet.H=c.H;
-  } else {
-    picks=[];
-  }
-  drawChart(); updateReadout(); drawCliff(); recompute();
+/* ====== 表示中の断面の崖（全部）と選択 ====== */
+// この断面の崖の形（getCliff() と同じ {bottom,top,H}）
+function cliffShape(c){
+  const bottom=SAMPLES[c.foot], top=SAMPLES[c.crest];
+  return {bottom, top, H:top.elev-bottom.elev};
 }
-// 自動判定の出どころの表示名。帯の断面を開いた時は『帯の判定』（autoDet.fromBand・applyBandCliff参照）、
-// それ以外は断面図自身のu(x)法。long=true は右パネル向けの長い言い方
+const cliffNo=i=> i<20 ? String.fromCharCode(0x2460+i) : `(${i+1})`;   // ①②…（読み出し欄とチャートの番号）
+// i 番目の崖を選ぶ（崖が無ければ -1）。選択中の崖が picks（右パネル・確定・サマリが読む2点）になる
+function selectCliff(i){
+  selCliff=i; cliffMode='auto';
+  const c=CLIFFS[i];
+  if(c){
+    const base=SAMPLES[c.foot], q=SAMPLES[c.crest];
+    picks=[sampleToPick(base), sampleToPick(q)];
+    autoDet={status:c.short?'short':'ok', base, q, H:q.elev-base.elev, fromBand:!!c.band};
+  }else{
+    picks=[]; autoDet={status:SAMPLES.length<5?'few':'none'};
+  }
+  renderSection();
+}
+// 読み出し欄を先に更新してから描く（描いた後でチャートの箱が縮まないように）
+function renderSection(){ updateReadout(); drawChart(); drawCliff(); recompute(); }
+// 断面の点列から崖を全部見つけて、H最大を選ぶ
+function runAuto(){
+  const v=(id,dflt)=>parseFloat(document.getElementById(id).value)||dflt;
+  CLIFFS=CliffCore.find(SAMPLES.map(p=>p.dist), SAMPLES.map(p=>p.elev), {angDeg:v('pAng',30), minH:v('pH',2), smoothM:v('pWin',2)});
+  selectCliff(CLIFFS.reduce((best,c,i)=> best<0||c.H>CLIFFS[best].H ? i : best, -1));
+}
+// 自動判定の出どころの表示名。帯の断面の崖は『帯の判定』、それ以外は断面図自身のu(x)法。long=true は右パネル向けの長い言い方
 function autoModeText(long){ return (autoDet&&autoDet.fromBand) ? '帯の判定' : (long ? 'u(x)法による自動判定' : '自動判定'); }
-// 「自動判定に戻す」ボタンと、判定パラメータ(pAng/pWin/pExcl)を変えた時の入口。表示中の断面が帯の断面で、
-// 帯が検出に使った崖(foot/crest)を持っていれば帯の判定へ、無ければ従来どおり断面図自身のu(x)法で判定し直す。
-// 帯の断面でrunAuto()を直接呼ぶと帯と別の崖を拾う（B2）ので、自動判定の入口はここへ寄せる。
+// 「自動判定に戻す」ボタンと、判定パラメータを変えた時の入口。帯の断面で帯の崖があればそれへ、無ければ判定し直す。
+// 帯の断面で runAuto() を直接呼ぶと帯と別の崖を拾うので、自動判定の入口はここへ寄せる。
 function resetToAuto(){
   const st = curStrip>=0 ? BAND_STRIPS[curStrip] : null;
-  const sc = (st && st.samples===SAMPLES) ? stripCliff(st) : null;
-  if(sc) applyBandCliff(sc); else runAuto();
+  if(st && st.samples===SAMPLES && bandCliffs(st).length) showBandCliffs(st); else runAuto();
 }
 function elevAtDist(dist){
   let near=SAMPLES[0],md=Infinity;
@@ -4797,96 +4817,40 @@ function confidence(c,ang,sens){
   return {rank:'C',why:'基準付近またはばらつき大。現地確認要。'};
 }
 
+const MEASURE_MAX_M=2000;   // これより長い測線は置き間違い（別の物件に点が残っている等）とみなして止める
+let sectionSeq=0;           // 標高を読んでいる間に別の断面・物件へ移ったら、古い結果は描かない
 async function generateSection(){
-  chartFullView=false;   // 新しい断面では毎回、崖に自動フォーカスした窓から見せる
   const t=POINTS.top,b=POINTS.bottom;
+  if(!(t.placed && b.placed)){ alert('地図を2回クリックして始点と終点を置いてください。'); return; }
   const step=Math.max(0.1,parseFloat(document.getElementById('pStep').value)||0.5);
   const total=haversine(t,b);
   if(total<step){alert('始点と終点が近すぎます。測線の2点を配置してください。');return;}
-  const n=Math.floor(total/step);
-  if(n+1>800){alert('点数が多すぎます（約'+(n+1)+'点）。間隔を大きくしてください。');return;}
-  const pts=[];
-  for(let i=0;i<=n;i++){
-    const f=Math.min(1,(i*step)/total);
-    pts.push({dist:f*total,lat:t.lat+(b.lat-t.lat)*f,lon:t.lon+(b.lon-t.lon)*f});
-  }
-  if(pts[pts.length-1].dist<total-1e-6) pts.push({dist:total,lat:b.lat,lon:b.lon});
-
+  if(total>MEASURE_MAX_M){ alert(`始点と終点が${(total/1000).toFixed(1)}km離れています。測線の2点を敷地の近くに置き直してください。`); return; }
+  const seq=++sectionSeq;
   document.getElementById('section').classList.remove('hidden');
   setTimeout(()=>map.invalidateSize(),60);
-  const prog=document.getElementById('secProg');
-  let done=0; const CONC=8;
-  const run=async()=>{let i;while((i=run.idx++)<pts.length){pts[i].elev=await fetchOne(pts[i].lat,pts[i].lon);done++;prog.textContent=`取得中 ${done}/${pts.length}`;}};
-  run.idx=0;
-  await Promise.all(Array.from({length:CONC},run));
-  SAMPLES=pts.filter(p=>p.elev!=null);
-  gapRatio = pts.length? 1-SAMPLES.length/pts.length : 0;
-  await detectSectionHsrc(SAMPLES);   // DEMの実解像度（表示の均し幅と注記に使う）
-  const res=demResolutionM(SECTION_HSRC);
-  const over=(res && step<res) ? `／DEM ${SECTION_HSRC}＝${res}m格子なので間隔${step}mは細かすぎ（表示は解像度に合わせて均し・薄線が生値）` : (SECTION_HSRC?`／DEM ${SECTION_HSRC}`:'');
-  prog.textContent=`${SAMPLES.length}/${pts.length}点（間隔${step}m・全長${total.toFixed(1)}m）${over}`;
-  runAuto();   // 30度基準線で崖下端・上端・Hを自動判定
+  const prog=document.getElementById('secProg'); prog.textContent='標高を取得中…';
+  let pts, hsrc;
+  try{
+    pts=await sampleSectionLL(t,b,step);
+    const mid=pts[pts.length>>1]; hsrc=mid?DEM.nearest(mid.lat,mid.lon).hsrc:null;
+  }catch(e){ if(seq===sectionSeq){ prog.textContent=e.message; alert(e.message); } return; }
+  if(seq!==sectionSeq) return;
+  SAMPLES=pts;
+  gapRatio=1-pts.length/pts.asked;
+  chartZoom=false; selLayer.clearLayers();   // 帯の断面を見ていた時の地図のハイライトは残さない
+  const miss=pts.asked-pts.length;
+  prog.textContent=`${pts.length}/${pts.asked}点（間隔${step}m・全長${total.toFixed(1)}m${miss?`・欠測${miss}点`:''}）${hsrc?`／DEM ${hsrc}`:''}`;
+  runAuto();   // この断面の崖を全部見つけて、H最大を選ぶ
 }
 
-/* ====== DEMの実解像度に合わせた表示（断面図のギザギザ＝過剰サンプリング対策） ======
-   国土地理院DEMは①格子が1m/5m/10m ②標高値が0.1m刻みに丸め済み、という二重の離散化がある。
-   これより細かい間隔（例0.5m）で取ると、同じ値が何個も連続して0.1mだけカクッと落ちる
-   「階段＋1点だけの上下動」が必ず出る。地形が本当にギザギザなのではなく、
-   データが持っていない解像度まで拡大して描いているために生じる見た目の artifact。
-   → 計算(SAMPLES)は生値のまま一切いじらず、【表示する線だけ】をDEMの実解像度に合わせて均す。 */
-let SECTION_HSRC=null;   // 現在の断面のDEMデータ源（例 "1m（レーザ）"）
-function demResolutionM(hsrc){
-  if(!hsrc) return null;
-  const m=String(hsrc).match(/(\d+(?:\.\d+)?)\s*m/);
-  return m? parseFloat(m[1]) : null;
-}
-// 断面の代表点1つからDEMデータ源を取得して覚える（1リクエストのみ）
-async function detectSectionHsrc(samples){
-  SECTION_HSRC=null;
-  if(!samples||!samples.length) return;
-  const p=samples[Math.floor(samples.length/2)];
-  try{ const r=await fetch(apiUrl(p.lat,p.lon)); const j=await r.json(); SECTION_HSRC=j.hsrc||null; }catch(e){}
-}
-// 表示用に均した標高列を返す。【エッジ保存】が要点：単純な移動平均だと本物の崖まで丸めてしまう
-// （実測で崖のエッジが最大0.43m鈍った）ので、2段構えにする。
-//   ①メディアンフィルタ：0.1m丸めが生む「1点だけ跳ねる」dither を消す。段差(崖)は数学的に完全保存。
-//   ②適応平均：窓内の高低差が量子化幅(0.1m)程度しかない＝平坦な所だけ、追加で軽く均す。
-//     崖のような本物の起伏がある窓では①の結果をそのまま使う（触らない）。
-function displayElevs(view, hsrc){
-  const n=view.length;
-  if(n<3) return view.map(p=>p.elev);
-  const step=Math.abs(view[n-1].dist-view[0].dist)/(n-1)||0.5;
-  const res=demResolutionM(hsrc);
-  let w = res? Math.round(res/step) : 1;              // DEM1マスに入るサンプル数
-  w=Math.max(1,Math.min(5,w));
-  if(w<=1) return view.map(p=>p.elev);
-  const raw=view.map(p=>p.elev);
-  const half=Math.max(1,Math.floor(w/2));
-  // ① メディアン（段差を保存したままスパイクだけ除去）
-  const med=[];
-  for(let i=0;i<n;i++){
-    const a=[]; for(let j=Math.max(0,i-half); j<=Math.min(n-1,i+half); j++) a.push(raw[j]);
-    a.sort((x,y)=>x-y); med.push(a[Math.floor(a.length/2)]);
-  }
-  // ② 平坦な窓（高低差≦0.15m＝ほぼ量子化ノイズだけ）に限って軽く平均
-  const out=[];
-  for(let i=0;i<n;i++){
-    const lo=Math.max(0,i-half), hi=Math.min(n-1,i+half);
-    let mn=Infinity, mx=-Infinity, s=0, c=0;
-    for(let j=lo;j<=hi;j++){ const v=med[j]; mn=Math.min(mn,v); mx=Math.max(mx,v); s+=v; c++; }
-    out.push((mx-mn)<=0.15 ? s/c : med[i]);
-  }
-  return out;
-}
-// 「全区間を表示」トグル：崖周辺に自動フォーカスした窓 ⇔ 測線の全長。
-// 自動窓は崖下端から2H・敷地までは確実に含むが、そこで終わりとは限らない
-// （その先で谷になって登り返す等）ので、実測の全区間を見比べたい時に使う。
-let chartFullView=false;
-function toggleChartFullView(){ chartFullView=!chartFullView; drawChart(); }
-function updateChartFullBtn(hasMoreBeyond){
+// 測線の断面は常に全長、帯の断面は土地と崖まわり（chartWindow）。このボタンは選択中の崖の拡大と戻し
+let chartZoom=false;
+function toggleChartZoom(){ chartZoom=!chartZoom; drawChart(); }
+function updateChartZoomBtn(){
   const btn=document.getElementById('chartFullBtn'); if(!btn) return;
-  btn.textContent = chartFullView ? '自動フォーカスに戻す' : '全区間を表示';
-  btn.classList.toggle('primary', hasMoreBeyond && !chartFullView);   // 窓の外にまだ続きがある時だけ強調
+  btn.textContent = chartZoom ? '全体を表示' : '選択中の崖を拡大';
+  btn.classList.toggle('primary', chartZoom);
 }
 /* ====== 縦倍率の表示・縦横1:1・横軸ラベル（2026-10-11・I1/I2） ======
    以前は縦（標高）の表示幅を断面ごとに自動で決めていたので、同じ傾斜でも断面ごとに違う角度に見えた（函南は縦倍率×0.5〜0.7＝30°が画面上17〜23°、
@@ -4894,7 +4858,7 @@ function updateChartFullBtn(hasMoreBeyond){
    1mあたりのpxを揃えられる ③30°基準線の注記に『画面上の角度は縦倍率のぶん違って見える』を添える（drawPicks）。
    ★chartEqualScale は resetSectionState()・switchSite() でリセットしない（意図的。DESIGN.md §9）。これは『この断面の状態』ではなく『この人の見方の好み』で、
    断面（SAMPLES・picks・帯）にも物件にも紐づかない。chartClickMode（クリックの意味＝断面の操作状態なので仕切り直しで既定へ戻す）や
-   chartFullView（窓の自動フォーカス＝断面ごとに見せ直す）と違い、断面や物件を切り替えるたびに戻すと、帯の断面を ←→ で見比べる間ずっと押し直す羽目になる。 */
+   chartZoom（選択中の崖の拡大＝断面ごとに見せ直す）と違い、断面や物件を切り替えるたびに戻すと、帯の断面を ←→ で見比べる間ずっと押し直す羽目になる。 */
 let chartEqualScale=false;
 function toggleChartEqualScale(){ chartEqualScale=!chartEqualScale; drawChart(); }
 const EQ_MIN_FRAC=0.3;   // 1:1 のために横を縮めてよい下限（自動スケールの横倍率に対する割合）。これより縮むなら1:1にせず自動スケールのまま。1.0 にすると横は縮めない（縦の表示幅だけで1:1にできない断面は自動スケール）
@@ -4945,17 +4909,17 @@ function drawChart(){
   const svg=document.getElementById('chart');
   while(svg.firstChild) svg.removeChild(svg.lastChild);
   if(SAMPLES.length<2) return;
+  updateChartZoomBtn();   // ボタンの文言でヘッダーが折り返すと箱の高さが変わるので、箱を測る前に決める
   const rect=svg.getBoundingClientRect();
   const W=Math.max(320,Math.round(rect.width))||1000, H=Math.max(180,Math.round(rect.height))||300;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
   const ML0=58,MR0=18,mt=14,mb=30;
   let ml=ML0, mr=MR0;   // 縦横1:1で横を縮めた時は、その分だけ内側へ寄る（描画枠を中央に置く）。下で確定
-  // 表示ウィンドウ：崖（下端・上端）周辺に絞る（遠い平地は描かない）。「全区間を表示」中は測線の全長。
-  const dAll=SAMPLES.map(p=>p.dist); let xLo=Math.min(...dAll), xHi=Math.max(...dAll);
+  // 表示する距離の範囲（chartWindow。null＝全長）
+  let xLo=SAMPLES[0].dist, xHi=SAMPLES[SAMPLES.length-1].dist;
   const fullLo=xLo, fullHi=xHi, fullEndElev=SAMPLES[SAMPLES.length-1].elev;
-  const win=chartFullView?null:chartWindow();
+  const win=chartWindow();
   if(win){ xLo=win[0]; xHi=win[1]; }
-  updateChartFullBtn(win!=null && (win[0]>fullLo+1e-6 || win[1]<fullHi-1e-6));
   const span=(xHi-xLo)||1;
   const inWin=SAMPLES.filter(p=>p.dist>=xLo-1e-6 && p.dist<=xHi+1e-6);
   const view=inWin.length>=2?inWin:SAMPLES;
@@ -4980,17 +4944,10 @@ function drawChart(){
   for(let d=Math.ceil(xLo/xstep)*xstep; d<=xHi+1e-6; d+=xstep){const x=X(d);
     add('line',{x1:x,y1:mt,x2:x,y2:H-mb,stroke:'#223141','stroke-width':1});
     add('text',{x:x,y:H-mb+16,'text-anchor':'middle'},d.toFixed(0));}
-  // 表示用の標高（DEMの実解像度に合わせて均す。生値SAMPLESは計算用に一切変更しない）
-  const dispE=displayElevs(view, SECTION_HSRC);
-  const isSmoothed=dispE.some((e,i)=>Math.abs(e-view[i].elev)>1e-9);
-  let dA=`M ${X(view[0].dist)} ${H-mb} `; view.forEach((p,i)=>dA+=`L ${X(p.dist)} ${Y(dispE[i])} `); dA+=`L ${X(view[view.length-1].dist)} ${H-mb} Z`;
-  add('path',{d:dA,fill:'rgba(63,167,255,.15)'});
-  // 均した場合は生データ（0.1m刻みの階段）も薄く重ねる＝隠さずに両方見せる
-  if(isSmoothed){
-    add('path',{d:'M '+view.map(p=>`${X(p.dist)} ${Y(p.elev)}`).join(' L '),fill:'none',stroke:'#3fa7ff','stroke-width':1,opacity:0.28});
-  }
-  add('path',{d:'M '+view.map((p,i)=>`${X(p.dist)} ${Y(dispE[i])}`).join(' L '),fill:'none',stroke:'#3fa7ff','stroke-width':2});
-  SCAL.prof=view.map((p,i)=>[X(p.dist),Y(dispE[i])]);   // 描いた線の座標（declutterChartLabels が、順位3以上のラベルをこの線に載せないために使う）
+  SCAL.prof=view.map(p=>[X(p.dist),Y(p.elev)]);   // 描いた線の座標（declutterChartLabels が、順位3以上のラベルをこの線に載せないために使う）
+  const line=SCAL.prof.map(p=>p.join(' ')).join(' L ');
+  add('path',{d:`M ${X(view[0].dist)} ${H-mb} L ${line} L ${X(view[view.length-1].dist)} ${H-mb} Z`,fill:'rgba(63,167,255,.15)'});
+  add('path',{d:'M '+line,fill:'none',stroke:'#3fa7ff','stroke-width':2});
   // 横軸ラベルの左右（I2）は描いた線の両端の標高から決める（axisXTitle）
   add('text',{x:(ml+W-mr)/2,y:H-3,'text-anchor':'middle',class:'axis-x'},axisXTitle());
   const yTitleX=ml-45;   // 目盛りの数字の左（ml=58 なら従来どおり13。縦横1:1で描画枠が内側へ寄った時はそれに付いていく）
@@ -5016,43 +4973,12 @@ function drawChart(){
   drawPicks();
   drawPointPick();
 }
-// 敷地重心を現在の断面線に射影したdist（崖下端から見た敷地の向き判定に使う）
-function siteDistOnLine(){
-  if(!siteLatLngs||siteLatLngs.length<3||SAMPLES.length<2) return null;
-  const cLat=siteLatLngs.reduce((s,p)=>s+p.lat,0)/siteLatLngs.length;
-  const cLon=siteLatLngs.reduce((s,p)=>s+p.lon,0)/siteLatLngs.length;
-  const A=SAMPLES[0], B=SAMPLES[SAMPLES.length-1];
-  const mLat=111320, mLon=111320*Math.cos(rad(A.lat));
-  const ax=(B.lon-A.lon)*mLon, ay=(B.lat-A.lat)*mLat; const L=Math.hypot(ax,ay)||1; const ux=ax/L,uy=ay/L;
-  const sx=(cLon-A.lon)*mLon, sy=(cLat-A.lat)*mLat;
-  return A.dist + (sx*ux+sy*uy);
-}
-// 崖下端から「崖と反対側（崖下側）」への符号（+1:dist増加側/-1:減少側）
-// ★2026-10-09（B1）：これは『崖下側（稜線と反対側）』の符号であって『敷地のある側』ではない（敷地が崖の上にあるシアンでは逆）。
-//   twoHSign() を 2H点の向きとして直接使わない。呼び出しは twoHDir() と twoHBoth() だけ（tools/check_section_consistency.py の静的検査で固定）。
-// 2026-08-21（項目3）：向きは崖自身の形状（稜線crest→下端footの向きの延長）だけから決める。
-// 旧実装は敷地位置(siteDistOnLine、断面図が描く1本の線に敷地重心を投影した位置)を主に使っており、
-// 項目1(generateBand)の断面(strip)ごとの符号反転バグと同じ「向きを崖自身の形状ではなく外部の
-// 基準点との相対位置で決める」機構だった。実機再現：平井で崖上端dist=93・崖下端dist=105・
-// 敷地投影位置=67.39の断面を手動選択すると、旧式は敷地投影位置基準でsign=-1（崖の方へ戻る誤方向）を
-// 返し、2H到達点が崖上端の位置(35.09360付近)にほぼ重なっていた（詳細はBUGLOG参照）。
-// foot.dist===crest.distになるのは測線軸上で同じ位置＝崖として成立しない縮退ケースのみで、
-// そこだけ敷地位置へフォールバックする（項目1の修正式と同じ優先順位）。
-function twoHSign(foot,crest){
-  let s = Math.sign(foot.dist-crest.dist);
-  if(!s){
-    const sd=siteDistOnLine();
-    s = (sd!=null)?Math.sign(sd-foot.dist):0;
-  }
-  return s||1;
-}
-// 地図上：崖下端から『崖下側（稜線と反対側）』への地理方位（崖軸に沿う）。★敷地のある側ではない（B1）。呼び出しは twoHBoth() だけ
-function twoHDir(c){
-  const up=bearingRad(c.bottom,c.top);                        // 崖下端→崖上端
-  const towardCrest=Math.sign((c.top.dist||0)-(c.bottom.dist||0))||1;
-  const s=twoHSign(c.bottom,c.top);
-  return (s===towardCrest)? up : up+Math.PI;                  // 崖下側が崖上端と反対側なら180°反転
-}
+// 崖下端から「崖下側（稜線と反対側）」への符号（+1:dist増加側/-1:減少側）。崖の向きは崖自身の下端→上端だけから決め、
+// 敷地の位置では決めない（向き・符号の🔴要対策）。
+// ★これは『崖下側』であって『敷地のある側』ではない（敷地が崖の上にあるシアンでは逆）。呼び出しは twoHDir() と twoHBoth() だけ。
+function twoHSign(foot,crest){ return Math.sign(foot.dist-crest.dist)||1; }
+// 地図上：崖下端から崖下側への地理方位（崖下端→崖上端の逆）。★敷地のある側ではない。呼び出しは twoHBoth() だけ
+function twoHDir(c){ return bearingRad(c.bottom,c.top)+Math.PI; }
 /* ====== 2H到達点は『崖下端から両側へ』求める（2026-10-09・B1・向き・符号の4件目） ======
    条例第10条は「がけの下端からの水平距離ががけの高さの2倍以内」＝崖の上下を問わず下端から両側が対象。
    以前は twoHSign()（稜線→下端の延長＝崖から離れる崖下側）の1点だけを『2H点』として描いていたので、敷地が崖の上にある物件
@@ -5073,29 +4999,35 @@ function twoHBoth(c, mul){
   return {twoH, down:{dist:c.bottom.dist+sDown*twoH, lat:dn.lat, lon:dn.lon},
                 up:{dist:c.bottom.dist-sDown*twoH, lat:up.lat, lon:up.lon}};
 }
-// 帯の断面を開いて、帯が検出に使った崖を見せている時だけ、帯が2Hを描いた側（＝敷地のある側）を返す:
-// 赤（敷地が崖の下）＝'down'／シアン（敷地が崖の上）＝'up'。それ以外（測線の単一断面・手動指定・帯と別の崖を見せている断面）は
-// null＝両側を同じ強さで描く。帯の色は generateBand() が決めたもの＝ここで向きを推定し直さない。
-// 帯の断面かどうかの判定は resetToAuto() と同じ（curStrip の断面が今の SAMPLES か。generateSection() の後は curStrip が残るので必須）
+// 帯が検出に使った崖を見せていて、それを選んでいる時だけ、帯が2Hを描いた側（＝敷地のある側）を返す:
+// 赤（敷地が崖の下）＝'down'／シアン（敷地が崖の上）＝'up'。それ以外（測線の断面・手動指定）は null＝両側を同じ強さで描く。
+// 帯の色は generateBand() が決めたもの＝ここで向きを推定し直さない。
 function emphasizedTwoHSide(){
-  const st = curStrip>=0 ? BAND_STRIPS[curStrip] : null;
-  if(!st || st.samples!==SAMPLES) return null;
-  if(!(cliffMode==='auto' && autoDet && autoDet.fromBand)) return null;
-  const sc=stripCliff(st);   // 表示している崖の側。赤・シアン両方ある断面は赤を優先（showStripSection と同じ）
-  return sc ? (sc.kind==='red'?'down':'up') : null;
+  const c=CLIFFS[selCliff];
+  return (cliffMode==='auto' && c && c.band) ? (c.band==='red'?'down':'up') : null;
 }
+// 断面線が土地（敷地と隣接筆）の外周と交わる距離・土地の中にある端
+function landDistsOnLine(){
+  const A=SAMPLES[0], B=SAMPLES[SAMPLES.length-1];
+  const cross=[siteLatLngs, ...deTerrainPolys().map(d=>d.latlngs)].flatMap(p=>
+    p.map((v,i)=>segT(A,B,v,p[(i+1)%p.length])).filter(t=>t!=null).map(t=>A.dist+t*(B.dist-A.dist)));
+  return cross.concat([A,B].filter(p=>pointInSite(p.lat,p.lon)).map(p=>p.dist));
+}
+// 表示する距離の範囲。null＝全長。
+//  ・拡大中: 選択中の崖と、その2H点（両側）
+//  ・帯の断面: 土地と、帯の崖と、その2H点
+//  ・測線の断面: 常に全長
 function chartWindow(){
-  if(picks.length!==2 || SAMPLES.length<2) return null;
-  const lo=Math.min(picks[0].dist,picks[1].dist), hi=Math.max(picks[0].dist,picks[1].dist);
-  const d0=SAMPLES[0].dist, d1=SAMPLES[SAMPLES.length-1].dist;
-  const a=Math.min(d0,d1), b=Math.max(d0,d1);
-  const foot=picks[0].elev<=picks[1].elev?picks[0]:picks[1];    // 崖下端
-  const crest=picks[0].elev<=picks[1].elev?picks[1]:picks[0];   // 崖上端
-  const both=twoHBoth({bottom:foot,top:crest,H:Math.abs(picks[0].elev-picks[1].elev)});   // 崖下側・崖上側の2H点
-  const sd=siteDistOnLine();
-  let left=Math.min(lo, both.down.dist, both.up.dist)-6, right=Math.max(hi, both.down.dist, both.up.dist)+8;   // 崖と2H点（両側）を必ず含む
-  if(sd!=null){ left=Math.min(left, sd); right=Math.max(right, sd); }  // 敷地位置も窓に含める＝距離を正しく表示
-  return [Math.max(a, left), Math.min(b, right)];   // 測線の外に出る2H点は端まで（drawPicks が端に印と『線外◯m先』を出す）
+  if(SAMPLES.length<2) return null;
+  const st=curStrip>=0?BAND_STRIPS[curStrip]:null, isBand=!!st && st.samples===SAMPLES;
+  const zoomTo=chartZoom ? (CLIFFS[selCliff] ? cliffShape(CLIFFS[selCliff]) : getCliff()) : null;
+  if(!zoomTo && !isBand) return null;
+  const shapes=zoomTo ? [zoomTo] : CLIFFS.map(cliffShape);
+  const ds=zoomTo ? [] : landDistsOnLine();
+  shapes.forEach(c=>{ const b=twoHBoth(c); ds.push(c.bottom.dist, c.top.dist, b.down.dist, b.up.dist); });
+  if(!ds.length) return null;
+  // 測線の外に出る2H点は端まで（drawPicks が端に印と『線外◯m先』を出す）
+  return [Math.max(SAMPLES[0].dist, Math.min(...ds)-6), Math.min(SAMPLES[SAMPLES.length-1].dist, Math.max(...ds)+8)];
 }
 
 function drawPicks(){
@@ -5107,6 +5039,16 @@ function drawPicks(){
   const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);el.setAttribute('class','pick');for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
   const two=picks.length===2;
   const hi = two?Math.max(picks[0].elev,picks[1].elev):null;
+  // 選択中でない崖（手動指定中は自動検出の崖すべて）: 下端〜上端の印と、読み出し欄と同じ番号・H
+  CLIFFS.forEach((c,i)=>{
+    if(cliffMode==='auto' && i===selCliff) return;
+    const f=SAMPLES[c.foot], t=SAMPLES[c.crest];
+    if(Math.max(f.dist,t.dist)<SCAL.xLo || Math.min(f.dist,t.dist)>SCAL.xHi) return;   // 表示範囲の外
+    add('line',{x1:SCAL.X(f.dist),y1:SCAL.Y(f.elev),x2:SCAL.X(t.dist),y2:SCAL.Y(t.elev),stroke:'#ffb020','stroke-width':4,opacity:.55});
+    [f,t].forEach(p=>add('circle',{cx:SCAL.X(p.dist),cy:SCAL.Y(p.elev),r:3.5,fill:'#ffcf66'}));
+    const lx=Math.min(Math.max((SCAL.X(f.dist)+SCAL.X(t.dist))/2, SCAL.ml+40), SCAL.W-SCAL.mr-40);   // 描画枠の内側（縦軸の題に重ねない）
+    add('text',{x:lx,y:(SCAL.Y(f.elev)+SCAL.Y(t.elev))/2-8,'text-anchor':'middle',fill:'#ffcf66','font-size':'13','font-weight':'bold','data-mv':2},`${cliffNo(i)} H=${c.H.toFixed(1)}m`);
+  });
   picks.forEach((p,i)=>{
     const isTop = two && p.elev===hi;
     const color = two ? (isTop?COL.top:COL.bottom) : '#e6edf3';
@@ -5133,7 +5075,7 @@ function drawPicks(){
     const noteRight=SCAL.e1>=SCAL.e0, noteX=noteRight?SCAL.W-SCAL.mr-4:SCAL.ml+6, noteAnchor=noteRight?'end':'start';
     const noteY=SCAL.H-SCAL.mb-6, skewed=!exagIsOne(SCAL.exag);
     add('text',{x:noteX,y:skewed?noteY-14:noteY,'text-anchor':noteAnchor,fill:'#cfd8e3','font-size':'11','data-mv':5,'data-lbl':'note'},
-      '白破線=30°基準線'+(demResolutionM(SECTION_HSRC)? '／薄い青線=DEM生値(0.1m刻みの階段)':''));
+      '白破線=30°基準線');
     if(skewed) add('text',{x:noteX,y:noteY,'text-anchor':noteAnchor,fill:'#cfd8e3','font-size':'11','data-mv':5,'data-lbl':'note'},
       `画面上の角度は縦倍率(×${SCAL.exag.toFixed(1)})のぶん違って見える`);
     // === 2H影響ラインを断面図にも表示（崖下端から水平2H。崖下側と崖上側の両方＝twoHBoth()・B1）===
@@ -5147,10 +5089,11 @@ function drawPicks(){
     // 数値ラベルは「対応する線の真横」に同じ強調で描く（左上の凡例はやめる）。mv＝重なり回避の動かしにくさ（declutterChartLabels）。
     // 縁取りと本体の2枚は同じ data-lbl で1つのラベルとして一緒に動く
     let lblSeq=0;
-    const lab=(x,y,txt,col,sz,anchor,mv)=>{
+    // way＝左右へ逃がす時に先に試す向き（2Hのラベルは自分の側へ。反対側の距離線の上へ行くと読み違える）
+    const lab=(x,y,txt,col,sz,anchor,mv,way=0)=>{
       const id='L'+(lblSeq++);
-      add('text',{x,y,'text-anchor':anchor,fill:'#0f1720','stroke':'#0f1720','stroke-width':5,'stroke-linejoin':'round','font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id},txt);
-      add('text',{x,y,'text-anchor':anchor,fill:col,'font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id},txt);
+      add('text',{x,y,'text-anchor':anchor,fill:'#0f1720','stroke':'#0f1720','stroke-width':5,'stroke-linejoin':'round','font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id,'data-way':way},txt);
+      add('text',{x,y,'text-anchor':anchor,fill:col,'font-weight':'bold','font-size':sz,'data-mv':mv,'data-lbl':id,'data-way':way},txt);
     };
     // 強調する側を最後に描く（重なっても上に出る）。強調なし(null)なら宣言表の順
     TWOH_SIDES.slice().sort((p,q)=>(emph===p[0]?1:0)-(emph===q[0]?1:0)).forEach(([side,name])=>{
@@ -5173,7 +5116,7 @@ function drawPicks(){
       //    他のラベル（始点・崖上端など）と重なる時は declutterChartLabels() が上下へずらす（単一断面で両側とも測線の外だと、2つの『線外』ラベルが上端に並び、
       //    左側が始点／崖上端のラベルに重なっていた）
       if(off) lab(x2+(p.dist>dHi?-8:8), SCAL.mt+14, `${txt} ／ 線外 ${off.toFixed(0)}m先`, strong?'#ff5d7a':col, strong?'16':'13', p.dist>dHi?'end':'start', 3);
-      else    lab((xb+x2)/2, above?yb-10:yb+(strong?24:17), txt, strong?'#ff5d7a':col, strong?'23':'13', 'middle', 3);
+      else    lab((xb+x2)/2, above?yb-10:yb+(strong?24:17), txt, strong?'#ff5d7a':col, strong?'23':'13', 'middle', 3, Math.sign(x2-xb));
     });
     // ① 崖高H：高さを表すオレンジ縦線（xMid, yhi〜ylo）の真横にオレンジ太字で
     const yMidH=(yhi+ylo)/2;
@@ -5195,7 +5138,7 @@ function drawPicks(){
    draw のたびに最後に1回走り、毎回ずらしを外して測り直すので何度呼んでもよい（drawChart/drawPicks/drawPointPick の終わりから）。
    文字の重なり判定は getBBox（文字の外枠）の上下 2px（行の余白）を除いた箱＝実際に字が触れる範囲。data-lbl が同じ要素（縁取りと本体の2枚・注記の2行）は
    和集合の箱で1つのブロックとして一緒に動く。崖上端・下端のラベルは点の真上に置くのが約束なので、断面の線は避けない。 */
-const LBL_STEP=8, LBL_TRIES=15, LBL_HSTEP=16, LBL_HTRIES=8;
+const LBL_STEP=8, LBL_TRIES=20, LBL_HSTEP=16, LBL_HTRIES=20;   // 左右は±320px: 崖高・2Hの大きいラベル（約230px）が狭い画面でも逃げられる幅
 function declutterChartLabels(){
   const svg=document.getElementById('chart');
   if(!svg||!SCAL||!svg.getBoundingClientRect().width) return;   // 非表示（寸法0）の時は測れない
@@ -5219,7 +5162,9 @@ function declutterChartLabels(){
     const x0=Math.min(...bs.map(q=>q.x)), y0=Math.min(...bs.map(q=>q.y)), x1=Math.max(...bs.map(q=>q.x+q.w)), y1=Math.max(...bs.map(q=>q.y+q.h));
     const b0={x:x0, y:y0, w:x1-x0, h:y1-y0};   // ブロック全体の箱
     const mv=+g[0].getAttribute('data-mv');
-    const stages=[[mv>=3,[0]], [false,[0]], [false,dxs]];   // [断面の線も避ける?, 左右のずらし]
+    const way=+g[0].getAttribute('data-way');   // 先に試す左右の向き（0＝近い順に両方）
+    const own=way ? dxs.filter(d=>Math.sign(d)===way) : dxs, other=way ? dxs.filter(d=>Math.sign(d)!==way) : [];
+    const stages=[[mv>=3,[0]], [false,[0]], [false,own], [false,other]];   // [断面の線も避ける?, 左右のずらし]
     for(const [avoidLine,xs] of stages){
       for(const dx of xs) for(const dy of dys){
         const b={x:b0.x+dx, y:b0.y+dy, w:b0.w, h:b0.h};
@@ -5275,23 +5220,40 @@ function overallSlopeLine(){
   const ang=dx>0?deg(Math.atan2(dz,dx)):90;
   return `全体勾配（始点→終点）: ${ang.toFixed(1)}°`;
 }
+// この断面の崖の一覧。押すと選択が替わる（閲覧モードでも）
+function cliffListHTML(){
+  if(!CLIFFS.length) return '';
+  const btn=(c,i)=>`<button class="small${cliffMode==='auto'&&i===selCliff?' primary':''}" onclick="selectCliff(${i})">${cliffNo(i)} H ${c.H.toFixed(1)}m</button>`;
+  return `<div class="cliff-list">この断面の崖 ${CLIFFS.length}本: ${CLIFFS.map(btn).join(' ')}</div>`;
+}
 function updateReadout(){
   const el=document.getElementById('secReadout');
   const overall=overallSlopeLine();
-  const overallHtml = overall ? `<div style="color:var(--muted);font-size:11.5px;margin-top:2px">${overall}</div>` : '';
-  if(picks.length===0){el.innerHTML=(SAMPLES.length>2?'30度超・2m超のがけを自動抽出できませんでした。グラフをクリックで手動指定できます。':'「断面図を作成」で崖下端・上端・Hを自動判定します。')+overallHtml;return;}
-  if(picks.length===1){const a=picks[0];el.innerHTML=`1点目 標高 ${a.elev.toFixed(1)}m（距離 ${a.dist.toFixed(1)}m）／ もう1点クリックしてください`+overallHtml;return;}
+  const head=cliffListHTML();
+  const tail = overall ? `<div style="color:var(--muted);font-size:11.5px;margin-top:2px">${overall}</div>` : '';
+  const show=body=>{ el.innerHTML=head+body+tail; };
+  if(picks.length===0){
+    if(SAMPLES.length<3) show('「断面図を作成」で、この断面の崖を全部自動で判定します。');
+    else if(CLIFFS.length) show('グラフの2点をクリックすると手動で指定できます。');
+    else show('この断面に30度超・2m超のがけはありません。'+(VIEW?'':'グラフの2点をクリックすると手動で指定できます。'));
+    return;
+  }
+  if(picks.length===1){const a=picks[0];show(`1点目 標高 ${a.elev.toFixed(1)}m（距離 ${a.dist.toFixed(1)}m）／ もう1点クリックしてください`);return;}
   const c=getCliff();
   const dx=Math.abs(picks[0].dist-picks[1].dist);
   const ang=dx>0?deg(Math.atan2(c.H,dx)):90;
   const modeTxt = cliffMode==='auto' ? autoModeText(false) : '手動補正';
-  el.innerHTML=`[${modeTxt}] <span class="pa">崖上端</span> ${c.top.elev.toFixed(1)}m ／ <span class="pb">崖下端</span> ${c.bottom.elev.toFixed(1)}m ／ 崖高 <span class="delta">${c.H.toFixed(1)} m</span> ／ <b>選択2点間 勾配 ${ang.toFixed(1)}°</b> → 白破線=30°基準線。地図に2H影響ラインを反映（「確定」で重ねられます）`+overallHtml;
+  show(`[${modeTxt}] <span class="pa">崖上端</span> ${c.top.elev.toFixed(1)}m ／ <span class="pb">崖下端</span> ${c.bottom.elev.toFixed(1)}m ／ 崖高 <span class="delta">${c.H.toFixed(1)} m</span> ／ <b>選択2点間 勾配 ${ang.toFixed(1)}°</b> → 白破線=30°基準線。地図に2H影響ラインを反映（「確定」で重ねられます）`);
 }
 
-function clearPick(){picks=[];drawPicks();updateReadout();drawCliff();recompute();}
+function clearPick(){picks=[];cliffMode='manual';renderSection();}
 
-let resizeT=null;
-window.addEventListener('resize',()=>{clearTimeout(resizeT);resizeT=setTimeout(()=>{if(SAMPLES.length>1)drawChart();},150);});
+// チャートの箱の大きさが変わったら描き直す（画面の大きさ・ヘッダーや読み出し欄の折り返し）。地図も断面パネルの高さに合わせる
+new ResizeObserver(()=>map.invalidateSize()).observe(map.getContainer());
+new ResizeObserver(()=>{
+  const r=document.getElementById('chart').getBoundingClientRect();
+  if(SAMPLES.length>1 && SCAL && r.width && (Math.round(r.width)!==SCAL.W || Math.round(r.height)!==SCAL.H)) drawChart();
+}).observe(document.getElementById('chart'));
 
 document.getElementById('chart').addEventListener('click',ev=>{
   if(VIEW) return;
@@ -5309,11 +5271,11 @@ document.getElementById('chart').addEventListener('click',ev=>{
     drawPointPick(); drawPointPickOnMap();
     return;
   }
-  // 'angle'＝既存の「2点間の角度を測定」モード。以下は無変更（1行も変更しないこと＝無回帰必須）
+  // 'angle'＝「2点間の角度を測定」モード
   if(picks.length>=2) picks=[];
   picks.push({dist:near.dist,elev:near.elev,lat:near.lat,lon:near.lon});
   cliffMode='manual';
-  drawPicks(); updateReadout(); drawCliff(); recompute();
+  renderSection();
 });
 
 /* ====== 共有URL ====== */
@@ -5362,25 +5324,14 @@ function shareURL(){
     r.innerHTML='<b>共有URLをコピーしました（2Hライン込み）。</b><br>受け取った人が開くと、計算済みの2H影響ラインがそのまま表示されます。<br><span class="src" style="word-break:break-all">'+url+'</span>'+r.innerHTML;
   }).catch(()=>prompt('共有URL（コピーしてください）',url));
 }
-function applyShared(){
-  const h=location.hash||''; const i=h.indexOf('d=');
-  if(i<0) return false;
-  try{
-    const st=JSON.parse(decodeURIComponent(h.slice(i+2)));
-    if(st.site && SITES[st.site]){ CURRENT_SITE=st.site; SITE=SITES[st.site]; siteAdj=loadSiteAdj(); }
-    if(st.s){ siteAdj={lat:+st.s[0],lon:+st.s[1],rot:+st.s[2],scale:+st.s[3]}; saveSiteAdj(); }
-    // .placed=trueも一緒に立てる：これが無いとdrawMeasure()が「まだ配置されていない仮座標」
-    // 扱いのままとなり、単一断面共有で表示すべき測線（始点・終点・破線）が描かれない。
-    if(st.a){ POINTS.top.lat=+st.a[0]; POINTS.top.lon=+st.a[1]; POINTS.top.placed=true; }
-    if(st.b){ POINTS.bottom.lat=+st.b[0]; POINTS.bottom.lon=+st.b[1]; POINTS.bottom.placed=true; }
-    if(st.p){ ['pH','pAng','pMul','pWin','pExcl','p10','pStep'].forEach((id,k)=>{ if(st.p[k]!=null&&st.p[k]!=='') document.getElementById(id).value=st.p[k]; }); }
-    if(st.L) SHARED_STRIPS=st.L;
-    if(st.L2) SHARED_STRIPS2=st.L2;
-    // single:1＝2H影響帯を含まない、測線1本だけの共有（shareURL()参照）。末尾の初期化シーケンスが
-    // これを見てgenerateSection()だけを実行する専用分岐に入る。
-    SHARED_SINGLE_SECTION=!!st.single;
-    return !!st.g;
-  }catch(e){ return false; }
+// 共有URLの中身で開く。判定パラメータと帯の座標を入れてから、物件の有効化（activateSite）に配置と測点を渡す
+function applyShared(st){
+  if(st.p){ ['pH','pAng','pMul','pWin','pExcl','p10','pStep'].forEach((id,k)=>{ if(st.p[k]!=null&&st.p[k]!=='') document.getElementById(id).value=st.p[k]; }); }
+  if(st.L) SHARED_STRIPS=st.L;
+  if(st.L2) SHARED_STRIPS2=st.L2;
+  // single:1＝2H影響帯を含まない、測線1本だけの共有（shareURL()参照）。末尾の初期化がgenerateSection()だけを実行する
+  SHARED_SINGLE_SECTION=!!st.single;
+  activateSite(SITES[st.site] ? st.site : CURRENT_SITE, {first:true, shared:st});
 }
 function selectRepresentative(){
   const okIdx=BAND_STRIPS.map((s,i)=>s.none?-1:i).filter(i=>i>=0);
@@ -5416,31 +5367,15 @@ document.addEventListener('keydown',e=>{
 })();
 
 /* ====== 初期化 ====== */
-const _shared=applyShared();
-if(_shared){ VIEW=true; document.body.classList.add('viewmode'); }
-if(!VIEW){   // 共有（閲覧）リンクでは常にcliff固定。通常時のみ前回のツールを復元
+if(VIEW) document.body.classList.add('viewmode');
+else{   // 共有（閲覧）リンクでは常にcliff固定。通常時のみ前回のツールを復元
   try{ const savedTool=localStorage.getItem('kouteisa_tool'); if(savedTool==='flat'||savedTool==='cliff') TOOL=savedTool; }catch(e){}
   measureControl.addTo(map);   // 距離計測ツールは編集モードのみ（共有/閲覧では出さない）
 }
-populateSiteSel();
-subAreaVariant = SITE.subAreaSets ? (SITE.subAreaDefault||Object.keys(SITE.subAreaSets)[0]) : null;
-if(!_shared){ map.setView([siteAdj.lat,siteAdj.lon], map.getZoom()); }
-drawSite();
-if(SITE.splitAxis) applyDeSplitPercent(50);
-updateDeExtentUI();   // D/E面積表示パネル（SITE_XFORM確定後＝drawSite()の後に呼ぶこと）
-updateSubAreaToggleUI();
-updateKouzuToggleUI();
 updateFlatSchemeUI();
-flatRef=loadFlatRef();
-drawFlatRef();
-loadFlatPlanes(); updatePlanesUI();   // 2つの基準面（低い面/高い面）：switchSite()と同じ初期化をここでも行う
-REF_LINE=loadRefLine(); refLinePts=[]; refLineMode=false; drawRefLine(); updateRefLineUI();   // 基準線（道路沿い）：switchSite()と同じ初期化をここでも行う
+if(VIEW) applyShared(SHARED); else activateSite(CURRENT_SITE,{first:true});
 setTool(TOOL);
-['top','bottom'].forEach(k=>setPoint(k,POINTS[k].lat,POINTS[k].lon,false));
-if(!VIEW){ fetchElev('top'); fetchElev('bottom'); }
-recompute();
-if(_shared){
-  map.setView([siteAdj.lat,siteAdj.lon],19);
+if(VIEW){
   if(SHARED_SINGLE_SECTION){
     // 単一断面（測線1本）の共有：2H影響帯は無いので、断面図の生成だけを行う（既存のgenerateSection()
     // をそのまま呼ぶ。新しい断面生成ロジックは書かない）。POINTS.top/bottomはapplyShared()で復元済み。
