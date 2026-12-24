@@ -124,8 +124,9 @@ function drawBand(){
     hit.on('mouseout',()=>hit.setStyle({opacity:0}));
     hit.bindTooltip('クリックで断面図',{sticky:true});
   });
-  // 面積ラベルは塗りを隠さないように、土地の北西の角の外に置く
-  const corner=[Math.max(...siteLatLngs.map(p=>p.lat)), Math.min(...siteLatLngs.map(p=>p.lon))];
+  // 面積ラベルは塗りを隠さないように、土地（敷地と隣接筆）全体の北西の角の外に置く
+  const land=[siteLatLngs,...deTerrainPolys().map(d=>d.latlngs)].flat();
+  const corner=[Math.max(...land.map(p=>p.lat)), Math.min(...land.map(p=>p.lon))];
   L.marker(corner,{interactive:false,icon:L.divIcon({className:'',iconSize:null,iconAnchor:[0,0],
     html:`<div class="arealbl" style="position:absolute;bottom:4px;left:0">${bandLabelHTML()}</div>`})}).addTo(bandLayer);
 }
@@ -157,7 +158,9 @@ function bandResultHTML(){
   }
   const none=BAND.count===0 ? '<b>土地に2H範囲が掛かる崖はありません</b><br>' : '';
   const nextLand=n ? `<b style="color:#c9a3ff">${name} 約${n.land}㎡</b>（別地・敷地面積には含まれない）<br>`+rows(n) : '';
-  return head+only+none+rows(s)+nextLand+`<span class="src">緑=使用可／赤=崖の下になる場所／シアン=崖の上になる場所／紫=両方。オレンジの線=崖下端。灰色の線をクリック（←→キーで切替）すると断面図。${BAND_LIMIT_NOTE}正式判断は実測断面図・設計者・行政協議。</span>`;
+  // 崖高を小さく見積もると2Hが狭く＝使える面積が広く出る側の誤りになるので、黙らずに出す
+  const cut=BAND.shortCount ? `<b style="color:var(--warn)">⚠ 30度を超える斜面が調べた範囲（土地の外100m）の端まで続く所があります（${BAND.shortCount}件）。崖高を小さく見積もり、使用可が広く出ているおそれがあります。</b><br>` : '';
+  return head+only+none+rows(s)+nextLand+cut+`<span class="src">緑=使用可／赤=崖の下になる場所／シアン=崖の上になる場所／紫=両方。オレンジの線=崖下端。灰色の線をクリック（←→キーで切替）すると断面図。${BAND_LIMIT_NOTE}正式判断は実測断面図・設計者・行政協議。</span>`;
 }
 function showBandResult(note){
   const el=document.getElementById('bandResult'); el.style.display='block';

@@ -244,6 +244,7 @@ const BandCalc=(()=>{
       : dirRows[0].map(row=>({row, src:row.cliffs.filter(onLand).sort((p,q)=>q.H-p.H)[0]||null, ends:null}));
     return {mode, bearing:mode==='all'?null:bearing, frame:fr, params, grid, areas, lines,
             count:cliffs.filter(onLand).length,
+            shortCount:cliffs.filter(c=>onLand(c) && c.short).length,   // 30度超が走査の端まで続き、崖高を小さく見積もりうる崖
             red:outlines(grid,[2,4]), cyan:outlines(grid,[3,4]),
             foot:footLines(dirRows, c=>onLand(c) && c.orth<=(mode==='all'?FOOT_LINE_ORTH:ORTH_MAX))};
   }

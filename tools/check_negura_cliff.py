@@ -291,9 +291,40 @@ JS_LINES = """()=>{ const bad=[]; let n=0; const mul=parseFloat(document.getElem
       const d=SCAL.xLo+(+el.getAttribute('cx')-SCAL.ml)/(SCAL.W-SCAL.ml-SCAL.mr)*(SCAL.xHi-SCAL.xLo);
       if(Math.abs(Math.abs(d-c.bottom.dist)-want)>0.3) bad.push([i,'チャートの2H点',d]); });
     cliffLayer.eachLayer(l=>{ if(l.options.twoHSide && Math.abs(haversine({lat:l.getLatLng().lat,lon:l.getLatLng().lng},c.bottom)-want)>0.3) bad.push([i,'地図の2H点']); });
+    // 強調する側: 下(down)は崖の上端と反対側・上(up)は上端の側。強調した側の範囲が土地に掛かり、掛かる側は落とさない
+    const src=CLIFFS[selCliff], rec=line.row.cliffs[selCliff], e=emphasizedTwoHSide(), tb=twoHBoth(c), up=Math.sign(c.top.dist-c.bottom.dist);
+    if(Math.sign(tb.down.dist-c.bottom.dist)!==-up || Math.sign(tb.up.dist-c.bottom.dist)!==up) bad.push([i,'2Hの側が崖の向きと逆']);
+    if(e!==(rec.red===rec.cyan?null:(rec.red?'down':'up'))) bad.push([i,'強調する側が帯の計算と違う']);
+    const onLand=p=>[siteLatLngs,...deTerrainPolys().map(d=>d.latlngs)].some(q=>pointInLLPoly(p.lat,p.lon,q));
+    // 下端から登る向き(ue,un)へ＝up、逆へ＝down。2Hまでの中心線を0.5mごとに見る
+    ['down','up'].forEach(x=>{ const s=x==='up'?1:-1; let hit=false;
+      for(let d=0;d<=mul*rec.H && !hit;d+=0.5) hit=onLand(BandCalc.toLL(BAND.frame, rec.fe+s*d*rec.ue, rec.fn+s*d*rec.un));
+      if(hit && !(x==='down'?rec.red:rec.cyan)) bad.push([i,'土地に掛かる側が落ちている',x]); });
+    cliffLayer.eachLayer(l=>{ if(l.options.twoHSide && l.options.twoHStrong!==(e===null||l.options.twoHSide===e)) bad.push([i,'地図の強調が違う']); });
     if(""" + JS_MAP_OVERLAP + """) bad.push([i,'地図の札が重なる']);
   }
   return {lines:BAND.lines.length, n, count:bad.length, bad:bad.slice(0,4)}; }"""
+
+
+# 手動で2点を指定してから『自動判定に戻す』・判定の入力欄を変える。帯の断面では帯の崖のまま
+def check_band_reset(pg, site):
+    with attempt(f"{site}: 帯の断面で判定し直しても帯の崖"):
+        pg.evaluate("showStripSection(bandLineNear())"); pg.wait_for_timeout(300)
+        want = "JSON.stringify([CLIFFS.map(c=>[c.foot,c.crest,c.band]), picks.map(p=>p.dist), cliffMode])"
+        before = pg.evaluate(want)
+        pg.locator("#chartModeBtnAngle").click()
+        box = pg.locator("#chart").bounding_box()
+        for f in (0.3, 0.7):
+            box = pg.locator("#chart").bounding_box()
+            pg.mouse.click(box["x"] + box["width"] * f, box["y"] + box["height"] * 0.5); pg.wait_for_timeout(250)
+        manual = pg.evaluate("cliffMode")
+        pg.locator('button[onclick="resetToAuto()"]').click(); pg.wait_for_timeout(300)
+        back = pg.evaluate(want)
+        pg.evaluate("()=>{ const e=document.getElementById('pH'); e.value='3'; e.dispatchEvent(new Event('input')); }"); pg.wait_for_timeout(300)
+        changed = pg.evaluate(want)
+        pg.evaluate("()=>{ const e=document.getElementById('pH'); e.value='2'; e.dispatchEvent(new Event('input')); }")
+        check(f"{site}: 手動2点→自動判定に戻す・判定の欄を変えても帯の崖のまま", manual == "manual" and back == before and changed == before,
+              f"手動={manual}")
 
 
 def part_lines(app, args, storage=None, site=None):
@@ -319,6 +350,7 @@ def part_lines(app, args, storage=None, site=None):
         pg.keyboard.press("ArrowLeft"); pg.wait_for_timeout(300)
         c = pg.evaluate("bandLineNo")
         check(f"{site}: 地図の線のクリックで断面が開き、←→で隣へ移って戻る", opened and b != a and c == a, f"#{a + 1}→#{b + 1}→#{c + 1}")
+    check_band_reset(pg, site)
 
 
 # ---------------------------------------------------------------- 受入6

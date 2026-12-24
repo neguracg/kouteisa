@@ -586,8 +586,8 @@ const COL = { start:"#19c37d", end:"#e879f9", top:"#ffb020", bottom:"#38bdf8", s
 
 /* ====== 測線の点 ====== */
 const POINTS = {
-  top:   {name:"断面図 始点(上側)", color:COL.start, lat:35.0931148, lon:138.9555981, elev:null, placed:false},
-  bottom:{name:"断面図 終点(下側)", color:COL.end,   lat:35.0935590, lon:138.9552146, elev:null, placed:false},
+  top:   {name:"断面図 始点", color:COL.start, lat:35.0931148, lon:138.9555981, elev:null, placed:false},
+  bottom:{name:"断面図 終点", color:COL.end,   lat:35.0935590, lon:138.9552146, elev:null, placed:false},
 };
 // placed:true＝「今のユーザー操作で」手で置いた/ドラッグした実座標。falseは「まだクリックされて
 // いない仮の位置」で、drawMeasure()が薄く描き、cliffPointHintが「クリックして置いてください」と
@@ -945,7 +945,7 @@ function updateCliffPointHint(){
     return;
   }
   const cur=POINTS[mode];
-  const label = mode==='top' ? '崖上端（始点）' : '崖下端（終点）';
+  const label = mode==='top' ? '始点' : '終点';   // どちらが高くてもよい（崖の向きは断面から判定する）
   el.innerHTML=`📍 地図をクリックして<b style="color:${cur.color}">${label}</b>を置いてください（あとでドラッグして動かせます）`;
 }
 
@@ -3766,13 +3766,9 @@ function updateResults(){
     const d=H-autoDet.H;
     diffTxt = `　${autoModeText(false)}Hとの差 ${d>=0?'+':''}${d.toFixed(1)}m${Math.abs(d)>2?'（差が大きい：根拠を要確認）':''}`;
   }
-  // 崖の最高部が点列の端に達している時の警告。帯の断面（autoDet.fromBand）は土地の縁(＋3m)で切った点列で判定し、
-  // 崖が内側へ続くときは土地の反対縁まで延ばして判定し直す（B5・refineStripCliff）。それでも端に達している時だけここに来るので、
-  // 「測線を延長」ではなく「崖が敷地の内側へさらに続く」旨を出す
+  // 30度を超える部分が点列の端まで続いている（崖高を小さく見積もりうる）時の警告。帯の断面の点列は土地の外100mまで
   const shortWarn = (cliffMode==='auto' && autoDet && autoDet.status==='short')
-    ? (autoDet.fromBand
-        ? `<br><b style="color:var(--warn)">⚠ 崖が敷地の内側へさらに続く可能性</b>：帯は土地の縁（＋3m）から内側へ、崖の最高部が見つかるまで（最大で土地の反対縁まで）断面を延ばして崖を判定しますが、崖上端／最高部がなお切り口に達している（または延ばすと別の崖を拾うため延長前の判定を使っている）ため、Hを過小評価する恐れがあります（実際の2H範囲は帯より広い可能性）。`
-        : `<br><b style="color:var(--warn)">⚠ 測線不足の可能性</b>：崖上端／最高部が断面の端に達しています。測線を崖上側へ延長してください（Hを過小評価する恐れ）。`)
+    ? `<br><b style="color:var(--warn)">⚠ 斜面が断面の端まで続いています</b>：崖高Hを小さく見積もっている恐れがあります（実際の2H範囲はこれより広い可能性）。${autoDet.fromBand?'帯が調べた範囲（土地の外100m）の端です。現地で確認してください。':'測線を高い側へ延ばしてください。'}`
     : '';
   const isCliff = isCliffPair(c, ang);   // 判定式は isCliffPair() の1箇所（drawCliff()・confirmCliff()と同じ。ベタ書きしない）
   if(!isCliff){
