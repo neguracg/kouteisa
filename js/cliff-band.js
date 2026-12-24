@@ -49,6 +49,16 @@ function bandConditions(){
   return c;
 }
 
+/* 敷地・隣接筆が動いたら（移動・回転・倍率・リセット）、前の位置の帯・面積・帯の断面を消して知らせる。
+   描き直しのたびに呼ばれるが、消した後は BAND が無いので、ドラッグ中でも働くのは最初の変化の1回だけ。測線の断面は残す */
+const bandLandKey=()=>JSON.stringify([siteLatLngs, deTerrainPolys().map(d=>d.latlngs)]);
+function dropBandIfLandMoved(){
+  if(!BAND || bandLandKey()===BAND.land) return;
+  if(SAMPLES===bandSamples) resetSectionState(); else clearBand();
+  const r=document.getElementById('bandResult'); r.style.display='block';
+  r.textContent='敷地を動かしたので2H影響帯を消しました。もう一度「2H影響帯を生成」を押してください。';
+}
+
 /* 帯を計算して描く。mode='all'（全方位）|'line'（基準線・測線の向きだけ）。成功で true */
 async function generateBand(mode='all', dir=null, {save=true}={}){
   if(siteLatLngs.length<3){ alert('先に敷地を配置してください。'); return false; }
@@ -57,7 +67,7 @@ async function generateBand(mode='all', dir=null, {save=true}={}){
     if(!dir){ alert('向きが決まっていません。基準線を指定するか、地図を2回クリックして崖を横断する向きに測線を置いてください。'); return false; }
   }
   clearBand();
-  const cond=bandConditions();
+  const cond=bandConditions(), land=bandLandKey();
   const seq=bandSeq, cancelled=()=>seq!==bandSeq;
   showLoading('がけ条例 該当範囲を計算中…');
   // 向きごとに画面へ制御を返して、進み具合を出す
@@ -72,7 +82,7 @@ async function generateBand(mode='all', dir=null, {save=true}={}){
   }catch(e){ console.error(e); alert('2H影響帯の計算に失敗しました。\n'+e.message); return false; }
   finally{ hideLoading(); }
   if(!res || cancelled()) return false;
-  BAND={...res, cond, label:mode==='all'?'全方位':dir.label, allAreas:all?all.areas:null};
+  BAND={...res, cond, land, label:mode==='all'?'全方位':dir.label, allAreas:all?all.areas:null};
   BAND_DONE=true;
   drawMeasure();
   drawBand();

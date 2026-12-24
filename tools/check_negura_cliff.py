@@ -559,9 +559,9 @@ def part_share(app, args):
             pg.locator('button[onclick="shareURL()"]').click(); pg.wait_for_timeout(600)
             urls[label] = (pg.evaluate("navigator.clipboard.readText()"), sent)
             pg.evaluate("clearBand()")
-        # 帯を作った後で判定の設定や敷地の向きを触ってから共有しても、相手には送り手が見ていた帯が出る
+        # 帯を作った後で判定の設定を触ってから共有しても、相手には送り手が見ていた帯が出る
         make_band(pg)
-        pg.evaluate("document.getElementById('pMul').value='1.5'; rotateSite(10)")
+        pg.evaluate("document.getElementById('pMul').value='1.5'")
         pg.evaluate("showStripSection(BAND.lines.map((l,i)=>l.src?i:-1).filter(i=>i>=0)[3])"); pg.wait_for_timeout(300)
         sent = pg.evaluate(JS_STATE)
         pg.locator('button[onclick="shareURL()"]').click(); pg.wait_for_timeout(600)
@@ -688,6 +688,12 @@ def part_overlay(app, args):
             r = pg.evaluate(JS_OVERLAY)
             check(f"重ね表示は常に全方位で、断面線を描かない（{tag}）",
                   r["mode"] == "all" and r["usable"] == all_usable and r["shown"] and r["on"] and not r["lines"], r)
+        pg.evaluate("rotateSite(10)"); pg.wait_for_timeout(300)
+        r = pg.evaluate(JS_BAND_GONE)
+        check("重ね表示中に敷地を動かすと帯が消える", band_gone(r) and "非表示" not in pg.locator("#cliffOverlayBtn").inner_text(), r)
+        pg.locator("#cliffOverlayBtn").click(); wait_band(pg)
+        r = pg.evaluate(JS_OVERLAY)
+        check("もう一度押すと新しい位置で計算し直して重ねる", r["mode"] == "all" and r["shown"] and r["on"] and r["usable"] != all_usable, r)
         pg.locator("#tabCliff").click(); pg.wait_for_timeout(300)
         check("がけタブへ戻ると断面線が出る", pg.evaluate("map.hasLayer(bandLineLayer) && bandLineLayer.getLayers().length>0"))
 
@@ -715,7 +721,45 @@ def part_save(app, args):
         pg.locator("#bandLoadBtn").click(); wait_band(pg)
         check("旧形式の保存は全方位で作り直して知らせる",
               pg.evaluate("BAND.mode==='all' && document.getElementById('bandResult').textContent.includes('旧形式の保存')"))
+    with attempt("敷地を動かすと帯が消える"):
+        pg = app.open({"kouteisa_current_site": "negura"})
+        make_band(pg)
+        u0 = pg.evaluate("Math.round(BAND.areas.usable)")
+        pg.evaluate("showStripSection(BAND.lines.findIndex(l=>l.src)); drawSite()")
+        check("敷地が動かない描き直しでは帯は消えない", pg.evaluate("!!BAND"))
+        pg.evaluate("siteAdj.lon+=10/(111320*Math.cos(rad(siteAdj.lat))); saveSiteAdj(); drawSite()"); pg.wait_for_timeout(300)
+        r = pg.evaluate(JS_BAND_GONE)
+        check("敷地を10m動かすと帯・帯の断面が消えて案内が出る",
+              band_gone(r) and pg.evaluate("SAMPLES.length===0 && document.getElementById('section').classList.contains('hidden')"), r)
+        make_band(pg)
+        u1 = pg.evaluate("Math.round(BAND.areas.usable)")
+        pg.reload(); pg.wait_for_timeout(1500)
+        make_band(pg)
+        u2 = pg.evaluate("Math.round(BAND.areas.usable)")
+        check("もう一度生成すると新しい位置の値（読み直した後と一致）", u1 == u2 and u1 != u0, f"動かす前{u0}→後{u1}・読み直し後{u2}")
+        for label, js in (("回転", "rotateSite(5)"), ("倍率", "scaleSite(1.05)"), ("リセット", "resetSiteAdj()")):
+            if not pg.evaluate("!!BAND"):
+                make_band(pg)
+            pg.evaluate(js); pg.wait_for_timeout(300)
+            check(f"敷地の{label}で帯が消える", band_gone(pg.evaluate(JS_BAND_GONE)))
+        make_band(pg)
+        pg.locator("#siteAdjBtn").evaluate("b=>b.click()"); pg.wait_for_timeout(300)
+        box = pg.locator("#map .leaflet-marker-draggable").first.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 40, y + 25, steps=8); pg.mouse.up(); pg.wait_for_timeout(300)
+        check("地図でドラッグして動かしても帯が消える", band_gone(pg.evaluate(JS_BAND_GONE)))
+    with attempt("隣接筆を動かす・測線の断面は残る"):
+        pg = app.open({"kouteisa_current_site": "hirai"})
+        make_band(pg)
+        pg.locator("#bandFreeBtn").click()
+        two_clicks_section(pg)
+        n = pg.evaluate("SAMPLES.length")
+        pg.evaluate("rotateDeRegion('D',10)"); pg.wait_for_timeout(300)
+        check("隣接筆を回すと帯が消える", band_gone(pg.evaluate(JS_BAND_GONE)))
+        check("測線の断面図は残る", pg.evaluate("SAMPLES.length") == n and not pg.evaluate("document.getElementById('section').classList.contains('hidden')"))
     with attempt("CSVと画像"):
+        pg = app.open({"kouteisa_current_site": "negura"})
+        make_band(pg)
         with pg.expect_download() as d:
             pg.locator('button[onclick="exportCliffBandCSV()"]').click()
         csv = open(d.value.path(), encoding="utf-8").read()
@@ -724,6 +768,14 @@ def part_save(app, args):
         with pg.expect_download() as d:
             pg.locator('button[onclick="exportCliffBandImage()"]').click()
         check("画像が書き出せる", os.path.getsize(d.value.path()) > 50000, f"{os.path.getsize(d.value.path())}バイト")
+
+
+JS_BAND_GONE = """()=>({band:!!BAND, layers:bandLayer.getLayers().length+bandLineLayer.getLayers().length+cellLayer.getLayers().length,
+  note:document.getElementById('bandResult').innerText, on:showCliffOnFlat})"""
+
+
+def band_gone(r):
+    return not r["band"] and r["layers"] == 0 and not r["on"] and "敷地を動かしたので2H影響帯を消しました" in r["note"]
 
 
 def part_oldsave(app, args):
