@@ -1082,12 +1082,15 @@ function applyManual(k){
 }
 
 const elevCache=new Map();
+let demRetryAt=0;   // タイルが読めなかった後の1分は標高APIへ直行する（格子の何千点がそれぞれ再試行を待つと何分もかかる）
 // 1点の標高（標高APIと同じ値）。標高タイルから読み、タイルが読めない時だけ標高APIへ落とす
 async function fetchOne(lat,lon){
   const key=(+lat).toFixed(6)+','+(+lon).toFixed(6);
   if(elevCache.has(key)) return elevCache.get(key);
-  try{ const v=(await DEM.point(lat,lon)).v; elevCache.set(key,v); return v; }
-  catch(e){ console.warn('標高タイルを読めないので標高APIを使います: '+e.message); }
+  if(Date.now()>=demRetryAt){
+    try{ const v=(await DEM.point(lat,lon)).v; elevCache.set(key,v); return v; }
+    catch(e){ demRetryAt=Date.now()+60000; console.warn('標高タイルを読めないので標高APIを使います: '+e.message); }
+  }
   try{
     const r=await fetch(apiUrl(lat,lon));
     const j=await r.json();
@@ -4627,9 +4630,9 @@ function buildSummary(){
   const p10=parseFloat(document.getElementById('p10').value)||10;
   const f=(x,d=1)=>x==null?'未取得':(+x).toFixed(d);
   let body;
-  // 表示中の断面の崖は全部並べる（手動指定中は指定した2点）
-  const sec=cliffMode==='auto' ? CLIFFS.map((cl,i)=>({c:cliffShape(cl), head:`崖${cliffNo(i)}（${cl.band?'帯の判定':'自動判定'}${i===selCliff?'・選択中':''}）`}))
-          : (c ? [{c, head:'手動で指定した崖'}] : []);
+  // 表示中の断面の崖は全部並べる。手動指定中は指定した2点も足す（自動で見つけた崖を落とさない＝提出文で『無い』と書かない）
+  const sec=CLIFFS.map((cl,i)=>({c:cliffShape(cl), head:`崖${cliffNo(i)}（${cl.band?'帯の判定':'自動判定'}${cliffMode==='auto'&&i===selCliff?'・選択中':''}）`}));
+  if(cliffMode==='manual' && c) sec.push({c, head:'手動で指定した2点'});
   if(!sec.length && confirmedCliffs.length===0){
     body = SAMPLES.length>2 ? '（この断面に30度超・2m超のがけはありません）'
                             : '（断面図を作成すると、崖下端・崖上端・H・2H影響ライン が自動判定で入ります）';
@@ -5020,7 +5023,7 @@ function landDistsOnLine(){
 function chartWindow(){
   if(SAMPLES.length<2) return null;
   const st=curStrip>=0?BAND_STRIPS[curStrip]:null, isBand=!!st && st.samples===SAMPLES;
-  const zoomTo=chartZoom ? (CLIFFS[selCliff] ? cliffShape(CLIFFS[selCliff]) : getCliff()) : null;
+  const zoomTo=chartZoom ? (getCliff() || (CLIFFS[selCliff] && cliffShape(CLIFFS[selCliff]))) : null;   // 手動で指定した2点があればそれ
   if(!zoomTo && !isBand) return null;
   const shapes=zoomTo ? [zoomTo] : CLIFFS.map(cliffShape);
   const ds=zoomTo ? [] : landDistsOnLine();
