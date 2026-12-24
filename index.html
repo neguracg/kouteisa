@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>がけ条例 該当範囲確認ツール</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
   integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
@@ -128,6 +129,8 @@
   /* 面積ラベル */
   .arealbl{font:700 11px/1.5 sans-serif;color:#e6edf3;background:rgba(15,23,32,.82);border:1px solid var(--line);border-radius:8px;padding:5px 8px;white-space:nowrap;box-shadow:0 0 4px #000}
   .arealbl .g{color:#5ee08f}.arealbl .r{color:#ff8da0}
+  .band-mask{image-rendering:pixelated}   /* 2H影響帯の塗り（0.5mマスの画像）を拡大してもぼかさない */
+  #map path.leaflet-interactive:focus{outline:none}   /* 断面線をクリックした後に黒い四角が残らないように */
   /* モバイルブロック */
   #mobileBlock{display:none}
   @media(max-width:760px){
@@ -153,7 +156,7 @@
 <div id="loading"><div class="lbox"><div class="spin"></div><div id="loadingMsg">計算中…</div></div></div>
 <header>
   <h1>がけ条例 該当範囲確認ツール</h1>
-  <span class="sub">国土地理院 標高API・地理院タイル利用｜がけ条例の一次スクリーニング用</span>
+  <span class="sub">国土地理院の標高タイル・地理院タイル利用｜がけ条例の一次スクリーニング用</span>
 </header>
 
 <div class="layout">
@@ -200,18 +203,18 @@
       <h2>1. 測線の点を地図でクリック配置</h2>
       <div class="modes" id="modes"></div>
       <div id="cliffPointHint" class="note" style="margin-top:8px"></div>
-      <div class="hint">「始点(上側)」を崖の上の少し奥、「終点(下側)」を崖下の少し先に置き、崖をまたぐ線を引きます。<br>
-        崖上端・崖下端は断面図から自動判定するので、ここは大まかでOK。点はドラッグで微調整可。<br>
+      <div class="hint">調べたい場所をまたぐように2点を置くと、その線の上の崖を全部自動で判定します（どちらが上でもかまいません）。点はドラッグで微調整可。<br>
+        下の「4. 2H影響帯」は全方位で調べるので、測線を置かなくても作れます。<br>
         背景は右下のレイヤーで <b>陰影起伏図</b>・<b>色別標高図</b> に切替えると崖が見やすいです。</div>
     </div>
 
     <div class="card edit-only tool-cliff">
-      <h2>2. 断面図を作成（測線を50cm刻みで取得）</h2>
+      <h2>2. 断面図を作成（測線の上の崖を全部判定）</h2>
       <div class="params" style="grid-template-columns:1fr 1fr">
         <label>サンプル間隔(m)<input id="pStep" type="number" step="0.1" min="0.1" value="0.5"></label>
         <label>　<button class="primary" style="width:100%" onclick="generateSection()">断面図を作成</button></label>
       </div>
-      <div class="hint">測線上を指定間隔で標高取得→断面図を描き、u(x)=z−tan30·x 法で崖下端・上端・Hを自動判定します。</div>
+      <div class="hint">測線上を指定間隔で読んで断面図を描き、30度を超えて高さ2mを超える崖を全部見つけます（u(x)=z−tan30·x 法）。複数あれば断面図の上の番号ボタンで切り替えます。</div>
     </div>
 
     <div class="card results tool-cliff">
@@ -236,15 +239,15 @@
       <h2>このツールについて</h2>
       <div class="explain">
         <b>概要</b><br>
-        国土地理院の標高データ（DEM）から、土地を横断する断面図を作成し、独自ロジックで「崖（がけ）」の下端・上端・高さ H を判定。崖下端から水平に <b>2H（崖高の2倍）</b> の範囲を <b>2H影響ライン</b> として描き、敷地のどこまでが「がけ条例の要対策範囲」に掛かるかを<b>面積（使用可／影響内）</b>で示します。地図の<span class="g" style="color:#5ee08f">緑＝使用可</span>・<span class="r" style="color:#ff8da0">赤＝影響内</span>、赤太線が2H影響ラインです。
+        国土地理院の標高データ（DEM）で、土地の中と周りの「崖（がけ）」の下端・上端・高さ H を判定し、崖下端から水平に <b>2H（崖高の2倍）</b> 以内が土地のどこに掛かるかを<b>面積</b>で示します。地図の<span style="color:#5ee08f">緑＝使用可</span>・<span style="color:#ff8da0">赤＝崖の下になる場所</span>・<span style="color:#38bdf8">シアン＝崖の上になる場所</span>・<span style="color:#c9a3ff">紫＝両方</span>、オレンジの線が崖下端です。灰色の線をクリックすると、その場所の断面図が出ます。
 
         <h3>詳細</h3>
         <ul>
-          <li><b>標高取得</b>：国土地理院 標高API。測線方向に約0.5m間隔でサンプリングし断面プロファイル z(x) を生成（DEMは概ね1mメッシュ）。</li>
-          <li><b>断面帯</b>：敷地を崖面方向に<b>幅1m</b>ごとに分割し、各断面で個別判定→2H到達点を結んだ包絡。測線は「向き」のみ使用（位置は敷地基準）。</li>
+          <li><b>標高</b>：国土地理院の標高タイル（多くの場所で1mメッシュのレーザ測量）。約0.5m間隔の断面にして判定します。</li>
+          <li><b>調べ方</b>：土地とその周り100mを、向きを7.5度ずつ変えた1m間隔の断面で全部調べ、崖に垂直な断面で見つかった崖を採ります（「向き指定」で作った帯は、その向きの断面だけの結果です）。</li>
           <li><b>崖判定（u(x)法）</b>：u(x)=z(x)−tan30°·x を作り、<b>谷（局所最小）＝崖下端</b>、<b>山（局所最大）＝崖上端</b>。崖下端を通る30°線を超える区間の最高部までを <b>H</b>（静岡県建築基準条例第10条の定義に準拠）。H>2m かつ勾配30°超を「がけ」と判定。途中の局所緩斜面（ベンチ）は一体扱い。</li>
-          <li><b>2H影響ライン</b>：崖下端から敷地（要対策）側へ水平 2H（起点は崖の上下を問わず崖下端）。断面図と地図の2H点は崖下端から崖下側・崖上側の両方を出し、帯の断面では敷地のある側を強調します。擁壁・深基礎・RC造等の対策検討範囲の目安（＝「建築不可」と断定するものではない）。</li>
-          <li><b>前提・限界</b>：測線の崖直交は近似。樹木・既存擁壁・構造物・土質は未反映。<b>正式判断には現地測量に基づく断面図・設計者判断・行政（沼津土木事務所）協議が必要</b>です。</li>
+          <li><b>2Hの範囲</b>：崖下端から崖の下側・上側の両方へ水平 2H（起点は崖の上下を問わず崖下端）。帯の断面では土地に掛かる側を強調します。擁壁・深基礎・RC造等の対策検討範囲の目安（＝「建築不可」と断定するものではない）。</li>
+          <li><b>前提・限界</b>：落差3m未満・勾配30度前後の段差は、標高データの誤差（±0.3m）の範囲内なので場所により出たり出なかったりします。30度・2mぎりぎりの段差は現地で確認してください。樹木・既存擁壁・構造物・土質は未反映。<b>正式判断には現地測量に基づく断面図・設計者判断・行政（沼津土木事務所）協議が必要</b>です。</li>
         </ul>
         <b>※ 現状はこの条件で算出しています。設計者の目で算出ロジックの妥当性もあわせてご確認ください。</b>
       </div>
@@ -252,15 +255,17 @@
 
     <div class="card edit-only tool-cliff">
       <h2>4. 2H影響帯（敷地の使用可否）<span class="badge">最終成果</span></h2>
-      <div class="hint" style="margin-top:0">測線を崖に<b>直交</b>させて配置 → 敷地を崖面に投影し、幅1mごとに各断面の2H到達点を計算して <b>2H影響ライン</b> を描画（点数が多く時間がかかります）。</div>
-      <div class="hint" style="margin-top:0">道路など基準となる線を地図で2点指定すると、それに<b>直交</b>する向きで2H影響帯を生成します（未指定なら従来通り「1. 測線の点」の向きを使用）。</div>
+      <div class="hint" style="margin-top:0">土地の中と周りの崖を<b>全方位</b>から調べ、崖の下端から水平2H（崖高の2倍）が土地に掛かる範囲を塗ります。測線を置かなくても作れます（数秒）。</div>
+      <div class="hint" style="margin-top:0">「向きを指定して生成」は、基準線（道路など。地図で2点指定）に<b>直交</b>する向き、無ければ「1. 測線の点」の向きの断面だけで作ります。全方位より狭く出ることがあります。</div>
       <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
         <button class="small" id="refLineBtn" onclick="toggleRefLineMode()">基準線を地図で指定</button>
         <button class="small" id="refLineClearBtn" onclick="clearRefLine()" style="display:none">基準線を消去</button>
         <span id="refLineReadout" class="muted" style="font-size:11px"></span>
       </div>
-      <div style="margin-top:8px"><button class="primary" style="width:100%" onclick="generateBand()">2H影響帯を生成</button></div>
+      <div style="margin-top:8px"><button class="primary" style="width:100%" onclick="generateBand('all')">2H影響帯を生成（全方位）</button></div>
       <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
+        <button class="small" id="bandLineBtn" onclick="generateBand('line')">向きを指定して生成</button>
+        <button class="small" id="bandFreeBtn" onclick="toggleBandFreePoints()">帯を残したまま測線を置く</button>
         <button class="small" id="bandLoadBtn" onclick="loadBandAuto()">📥 保存済みの帯を呼び出す</button>
         <button class="small" onclick="shareURL()">共有URLを発行</button>
         <button class="small" onclick="exportCliffBandCSV()">📤 2H帯をCSV出力（SitePlanner用）</button>
@@ -561,9 +566,9 @@
     </details>
 
     <div class="foot">
-      <b>免責：</b>本ツールの値はAPIの「点の標高」と地図上の概算距離による<b>一次スクリーニング</b>です。
+      <b>免責：</b>本ツールの値は標高データ（DEM）と地図上の概算距離による<b>一次スクリーニング</b>です。
       がけ条例の正式判断には、崖上端・崖下端の現地測量、断面図、2Hライン、擁壁の安全確認、建物予定位置の配置図が必要です。<br>
-      <span class="src">出典：標高—国土地理院 標高API / 地図—地理院タイル（測量法に基づく国土地理院長承認下で利用）</span>
+      <span class="src">出典：標高—国土地理院 標高タイル / 地図—地理院タイル（測量法に基づく国土地理院長承認下で利用）</span>
     </div>
 
   </div>
@@ -573,6 +578,8 @@
   integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="js/dem.js?v=20261224"></script>
 <script src="js/cliff-core.js?v=20261224"></script>
+<script src="js/cliff-band-calc.js?v=20261224"></script>
+<script src="js/cliff-band.js?v=20261224"></script>
 <script>
 /* ====== 配色（地図・断面図で共通） ====== */
 const COL = { start:"#19c37d", end:"#e879f9", top:"#ffb020", bottom:"#38bdf8", site:"#2ecc71" };
@@ -597,9 +604,6 @@ const VIEW=!!SHARED;    // 共有リンクの閲覧モード
 function lsSet(key,val){ if(VIEW) return; try{ localStorage.setItem(key,val); }catch(e){} }
 function lsRemove(key){ if(VIEW) return; try{ localStorage.removeItem(key); }catch(e){} }
 let BAND_DONE = false;  // 影響帯を描画したら測線編集UIを隠す
-let curStrip = -1;      // 現在表示中の断面（←→で切替）
-let SHARED_STRIPS = null; // 共有URLから渡された2Hライン（崖上・赤）
-let SHARED_STRIPS2 = null; // 共有URLから渡された2Hライン（崖下・シアン／両崖物件）
 let SHARED_SINGLE_SECTION = false; // 共有URLが2H影響帯を含まない単一断面（測線1本）かどうか
 
 /* 2026-08-22 方針変更：上の段はがけの影響で使えないため非表示にする（腱さん指示）。
@@ -794,7 +798,7 @@ map.on('click', e => {
   if(cdeAnchorMode){ setCdeAnchor(e.latlng); return; }   // 2026-08-20：「高い面」目印点の指定モード中は他の全クリック動作を抑止
   if(VIEW||siteAdjustMode) return;
   if(TOOL==='flat'){ setFlatRef(e.latlng); return; }
-  if(BAND_DONE) return;
+  if(BAND_DONE && !bandFreePoints) return;   // 帯の表示中は点を置かない（「帯を残したまま測線を置く」の時だけ置く）
   setPoint(mode, e.latlng.lat, e.latlng.lng, true);
 });
 map.keyboard.disable();   // ←→キーは断面切替に使う
@@ -901,12 +905,13 @@ function updateCliffOverlayBtnUI(){
   b.classList.toggle('primary', showCliffOnFlat);
   b.textContent = showCliffOnFlat ? '🗻 2H影響ラインを非表示' : '🗻 2H影響ラインを重ねる';
 }
-function toggleCliffOverlayOnFlat(){
-  // 消込表#266：現在の表示にまだ帯が無ければ、まず物件別の自動保存から復元を試みる
+async function toggleCliffOverlayOnFlat(){
+  // 消込表#266：現在の表示にまだ帯が無ければ、まず物件別の自動保存の条件で計算し直す
   // （2026-08-22腱さん要望「がけタブで1回生成したら保存して、平坦度タブでいつでも呼び出せるように」）。
   // 保存も無ければloadBandAuto()内でアラート済みなのでここでは何もしない（二重アラート防止）。
-  if(!showCliffOnFlat && !BAND_STRIPS.some(s=>s.base||s.cyan)){
-    if(!loadBandAuto()) return;
+  if(!showCliffOnFlat && !BAND){
+    if(!await loadBandAuto()) return;
+    setTool(TOOL);   // 帯の生成はがけ側の色分けを足すので、平坦度タブのレイヤー構成へ戻す
   }
   showCliffOnFlat=!showCliffOnFlat;
   if(TOOL==='flat'){ if(showCliffOnFlat) map.addLayer(bandLayer); else map.removeLayer(bandLayer); }
@@ -975,33 +980,6 @@ function haversine(a,b){
   const s=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLon/2)**2;
   return 2*R*Math.asin(Math.sqrt(s));
 }
-/* ====== 2H影響帯のリボンを「地理的に連続したまとまり」ごとに分割する（2026-08-21） ======
-   帯は1m刻みの断面(strip)ごとに崖を検出し、検出できた断面の崖ヘリ点(base)を順につないだ線と
-   2H到達点(reach)を逆順につないだ線でリボン状のポリゴンを作る。ところが「検出できた断面」を
-   単純にfilterで抜き出すと、間に挟まっていた未検出の断面の情報が失われ、**遠く離れた孤立検出**
-   （敷地の反対側で1本だけ拾ってしまった断面など）まで1本のリボンに繋がれてしまう。結果として
-   敷地を横切る細長い三角形の「スパイク」が描かれ、しかもその面積が「影響内」として集計される
-   （腱さん報告「またA区画のほうに変なスパイク出てる」。実データで73m・25m離れた孤立検出2本が
-   本体の連続32本に繋がっていたことを確認）。
-   連続する検出点の距離がBAND_RUN_GAP_Mを超えたらそこでリボンを切り、2本未満のまとまり
-   （＝ポリゴンを作れない孤立検出）は捨てる。距離で判定するので、生成直後のBAND_STRIPSでも
-   共有URLから復元したBAND_STRIPS（断面の連番情報を持たない）でも同じように効く。 */
-const BAND_RUN_GAP_M=5;   // 断面は1m間隔なので、5m＝最大4本の未検出を橋渡しする。実データの正常な間隔は0.9〜3.0m
-function bandRuns(items){
-  // items: [{base:{lat,lon}, reach:{lat,lon}}]（検出済みのみ・生成順）→ [[item,...], ...]
-  const runs=[]; let cur=[];
-  for(let i=0;i<items.length;i++){
-    if(cur.length && haversine(cur[cur.length-1].base, items[i].base) > BAND_RUN_GAP_M){ runs.push(cur); cur=[]; }
-    cur.push(items[i]);
-  }
-  if(cur.length) runs.push(cur);
-  return runs.filter(r=>r.length>=2);
-}
-// BAND_STRIPSから赤(崖上)/シアン(崖下)それぞれの検出済みリストを、bandRuns()が食える形で取り出す
-function bandItemsRed(){ return BAND_STRIPS.filter(s=>s.base).map(s=>({base:s.base, reach:s.reach})); }
-function bandItemsCyan(){ return BAND_STRIPS.filter(s=>s.cyan).map(s=>({base:s.cyan.base, reach:s.cyan.reach})); }
-// 1つのまとまり(run)を閉じたポリゴンの頂点列にする。conv=各点を出力形式へ変換する関数
-function runToPolygon(run, conv){ return run.map(x=>conv(x.base)).concat(run.map(x=>conv(x.reach)).reverse()); }
 function bearingRad(a,b){
   const f1=rad(a.lat),f2=rad(b.lat),dl=rad(b.lon-a.lon);
   const y=Math.sin(dl)*Math.cos(f2);
@@ -1028,27 +1006,45 @@ function makeDot(group, latlng, color, draggable, onDragEnd){
   return m;
 }
 /* ドラッグ可能ラベル＋引き出し線 */
-function makeLabel(group, anchor, text, bg, draggable, tcolor){
-  const lpos=offsetLatLng(anchor,30,-30);
+// offset=[右(px), 下(px)]。左へ出すラベルは引き出し線の先で右寄せになる（declutterMapLabels が揃える）
+function makeLabel(group, anchor, text, bg, draggable, tcolor, offset=[30,-30]){
+  const lpos=offsetLatLng(anchor,...offset);
   const leader=L.polyline([anchor,lpos],{color:'#aebccb',weight:1,opacity:.85,dashArray:'2,3'}).addTo(group);
-  const icon=L.divIcon({html:`<div class="maplbl" style="background:${bg};color:${tcolor||'#04121f'}">${text}</div>`,
+  const icon=L.divIcon({html:`<div class="maplbl" data-left="${offset[0]<0?1:0}" style="background:${bg};color:${tcolor||'#04121f'}">${text}</div>`,
     className:'maplbl-wrap',iconSize:null,iconAnchor:[0,10]});
   const m=L.marker(lpos,{icon,draggable:!!draggable,autoPan:false,zIndexOffset:1000}).addTo(group);
   if(draggable) m.on('drag',()=>leader.setLatLngs([anchor,m.getLatLng()]));
   return m;
 }
+// 地図のラベルを左右の向きに寄せ、他のラベルに重なるものは上下へずらす。描き直しのたびと、ズームで間隔が変わった時に呼ぶ
+function declutterMapLabels(){
+  const els=[...document.querySelectorAll('#map .maplbl')];
+  const shift=(el,dy)=>{ el.style.transform=`translate(${el.dataset.left==='1'?'-100%':'0'}, ${dy}px)`; };
+  els.forEach(el=>shift(el,0));
+  const placed=[];
+  els.forEach(el=>{
+    const r=el.getBoundingClientRect(); if(!r.width) return;
+    const hits=dy=>placed.some(q=>r.left<q.right && r.right>q.left && r.top+dy<q.bottom && r.bottom+dy>q.top);
+    let dy=0;
+    for(let k=1;k<=16 && hits(dy);k++) dy=(k%2?-1:1)*Math.ceil(k/2)*(r.height+2);
+    shift(el,dy);
+    placed.push({left:r.left, right:r.right, top:r.top+dy, bottom:r.bottom+dy});
+  });
+}
+map.on('zoomend', declutterMapLabels);
 
 // 始点/終点のどちらかを「既に断面図が生成済みの状態で」動かした時、その断面に紐づく古い状態
 // （崖判定・2H影響帯・ポイント指定）を全部リセットする。2026-08-21：腱さん指摘
 // 「始点か終点動かしたら全部リセットして、始点と終点だけ残す。だってやり直しになるじゃん絶対に」。
 // 原因：setPoint()はPOINTS[k]の座標を更新するだけで、SAMPLES/picks/autoDet等の断面図側の状態を
 // 一切クリアしていなかった＝ドラッグ後も古い崖上端・崖下端・2H到達点が地図・断面図に残っていた。
-function resetSectionState(){
+// keepBand=全方位の帯は測線と無関係なので、測線を動かしても残す
+function resetSectionState(keepBand=false){
   SAMPLES=[]; picks=[]; CLIFFS=[]; selCliff=-1; autoDet=null; cliffMode='auto'; gapRatio=0; chartZoom=false;
   sectionSeq++;   // 読み込み中の断面があれば捨てる
   document.getElementById('section').classList.add('hidden');
   cliffLayer.clearLayers();
-  clearBand();   // 2H影響帯（BAND_STRIPS等）の状態も既存関数でまとめてクリア
+  if(keepBand){ selLayer.clearLayers(); recompute(); } else clearBand();
   // ポイント指定（項目2）も古い断面のサンプルに紐づく値なので同時に無効化する。「モード切替の仕様4」
   // により既定の'point'へ戻す（cliffModeを'auto'へ戻すのと同じ「断面が仕切り直しなら全トグルも既定へ」という扱い）。
   pointPick=null; drawPointPickOnMap();
@@ -1063,7 +1059,7 @@ function setPoint(k,lat,lon,doFetch){
   document.getElementById(k+'_lon').value=p.lon;
   document.getElementById(k+'_api').href=apiUrl(p.lat,p.lon);
   if(doFetch){
-    if(hadSection) resetSectionState();
+    if(hadSection) resetSectionState(!!BAND && BAND.mode==='all');
     p.placed=true;   // クリック/ドラッグ/座標反映＝ユーザーが実際に置いた操作
     const other=(k==='top')?'bottom':'top';
     if(!POINTS[other].placed){   // もう片方がまだなら、次はそちらを置く番だと自動で案内を進める
@@ -1132,7 +1128,7 @@ function drawMeasure(){
   // 通常の閲覧モード（2H影響帯を共有された場合）は測線を隠す（帯のグレー断面線群で代替）。
   // ただし単一断面の共有（SHARED_SINGLE_SECTION）は帯が無く、測線そのものが唯一の"平面図"の
   // 手がかりのため、このケースだけは閲覧モードでも測線を出す。
-  if((VIEW && !SHARED_SINGLE_SECTION)||BAND_DONE) return;   // 閲覧モード・影響帯描画後は測線を出さない
+  if((VIEW && !SHARED_SINGLE_SECTION)||(BAND_DONE && !bandFreePoints)) return;   // 閲覧モード・影響帯描画後は測線を出さない
   const t=POINTS.top,b=POINTS.bottom;
   // 未配置(placed:false)の点は仮座標があっても地図に一切描かない。中途半端な位置に薄く出す案は
   // 「片方置いた直後、もう片方の仮位置へ変な線が伸びて見える」と再度指摘され撤回（2026-08-17）。
@@ -1148,6 +1144,7 @@ function drawMeasure(){
     makeDot(measureLayer,[b.lat,b.lon],b.color,true,ll=>setPoint('bottom',ll.lat,ll.lng,true));
     makeLabel(measureLayer,L.latLng(b.lat,b.lon),('断面図終点'+(b.elev!=null?` ${b.elev}m`:'')),b.color,true);
   }
+  declutterMapLabels();
 }
 
 /* ====== 敷地（区画）＝固定配置 ======
@@ -1725,265 +1722,6 @@ dataset,seq,x,y
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(()=>URL.revokeObjectURL(url), 1000);
 }
-// がけ2H影響帯の頂点データを「敷地重心を原点とするローカル直交座標(e=東,n=北,メートル,真北基準)」で
-// まとめて返す。exportCliffBandCSV()とexportCliffBandImage()の両方がこれを使う（同じ形状を2箇所で
-// 別々に計算すると数値がズレるリスクがあるため、位置計算はここ1箇所に集約する）。
-// 原点(cLat/cLon)はgenerateBand()と同じ式（siteLatLngsの平均）で毎回計算し直す。既存の
-// exportSitePlannerCSV()が使うFLAT_GRID.cLat/cLonとは別の計算経路だが、どちらも「敷地重心」の
-// 同じ式なので数値的にほぼ一致する（SitePlanner側で両CSVを重ねてもずれない）。
-// red/cyanの頂点列は、drawCellsAndAreas()内のencRed/encCyanと全く同じ式（フィルタ→base→reach逆順で
-// 閉じたポリゴンにする）で作る＝地図に描かれている帯と寸分違わない形状になる。
-function cliffBandGeometry(){
-  const cLat=siteLatLngs.reduce((s,p)=>s+p.lat,0)/siteLatLngs.length;
-  const cLon=siteLatLngs.reduce((s,p)=>s+p.lon,0)/siteLatLngs.length;
-  const mLat=111320, mLon=111320*Math.cos(rad(cLat));
-  const toEN=(lat,lon)=>({e:(lon-cLon)*mLon, n:(lat-cLat)*mLat});
-  const site=siteLatLngs.map(ll=>toEN(ll.lat,ll.lon));
-  const de=deSubAreaPolys().map(s=>({key:s.key, pts:s.latlngs.map(ll=>toEN(ll.lat,ll.lon))}));
-  // 2026-08-21：red/cyanは「地理的に連続したまとまり」ごとの複数ポリゴン配列（bandRuns()参照）。
-  // 空配列＝該当なし（旧nullと同じ意味）。呼び出し側はgeo.red.length>0で有無を判定すること。
-  const red = bandRuns(bandItemsRed()).map(run=>runToPolygon(run, p=>toEN(p.lat,p.lon)));
-  const cyan = bandRuns(bandItemsCyan()).map(run=>runToPolygon(run, p=>toEN(p.lat,p.lon)));
-  return {cLat,cLon,site,de,red,cyan};
-}
-// がけタブの2H影響帯を、SitePlanner（別プロジェクト）へそのままチャット添付できる自己文書化CSVとして
-// 書き出す。既存のexportSitePlannerCSV()（平坦度タブ用）と同じ考え方・同じ座標系・同じダウンロード
-// 処理だが、着手前4問の回答どおり既存関数には一切手を加えず、完全に独立した新関数として作る
-// （がけタブと平坦度タブは別々に使われるため、CSVを1本に混ぜると片方しか使わないユーザーにも
-// 常に両方のデータが付いてきて肥大化する。2026-08-21）。
-function exportCliffBandCSV(){
-  if(!BAND_STRIPS.length){ alert('先に「2H影響帯を生成」を実行してください。'); return; }
-  const geo=cliffBandGeometry();
-  const rowsOut=[];
-  geo.site.forEach((p,i)=>{ rowsOut.push(['site_outline', i, p.e.toFixed(3), p.n.toFixed(3)]); });
-  // D/E（隣接2筆）の外周。既存exportSitePlannerCSV()のde_outline_*と同じパターン（重複実装は
-  // ここでは気にしない＝CSVの中身が独立して完結していることの方が重要）。D/Eを持たない物件は
-  // deSubAreaPolys()が空配列を返すため無害（出力なし）。
-  geo.de.forEach(s=>{
-    s.pts.forEach((p,i)=>{ rowsOut.push([`de_outline_${s.key}`, i, p.e.toFixed(3), p.n.toFixed(3)]); });
-  });
-  geo.red.forEach((poly,ri)=>{  poly.forEach((p,i)=>{ rowsOut.push([`cliff2h_red_${ri+1}`,  i, p.e.toFixed(3), p.n.toFixed(3)]); }); });
-  geo.cyan.forEach((poly,ri)=>{ poly.forEach((p,i)=>{ rowsOut.push([`cliff2h_cyan_${ri+1}`, i, p.e.toFixed(3), p.n.toFixed(3)]); }); });
-  const header=
-`# ${SITE.name} 2H影響帯 エクスポート（がけ条例確認ツール 52_kouteisa より）
-# 生成日時: ${new Date().toISOString()}
-#
-# 【このファイルの目的】
-# SitePlannerプロジェクトで、この敷地の外周と「がけ条例の2H影響帯（要対策範囲）」の輪郭を、
-# 同じ位置関係で1つの背景に重ねて描画するための元データです。
-#
-# 【座標系】ローカル直交座標（単位=メートル、真北基準、回転なし）。x=東方向が正、y=北方向が正。
-# 原点は敷地重心付近の実際の緯度経度（lat=${geo.cLat.toFixed(7)}, lon=${geo.cLon.toFixed(7)}）。
-# SitePlanner側でこの(x,y)をそのまま平面座標としてメートル単位でプロットしてください。
-# 縮尺・回転の変換は不要です（1データ単位=現実の1メートル、真上が北）。
-# ※ 平坦度タブから出力するCSV（ファイル名に"siteplanner"を含む方）とは原点の計算経路が別ですが、
-#   どちらも「敷地重心」の同じ式で求めているため数値的にほぼ一致し、SitePlanner側で2つのCSVを
-#   両方読み込んで重ねても位置はずれません。
-#
-# 【データの読み方】
-# 1列目 dataset: どの図形に属するかを示す名前。
-#   site_outline  = 敷地(ABC)の外周（位置・角度・倍率を調整した最終配置）
-#   de_outline_D, de_outline_E = 隣接筆D(1170-1)・E(1404-4)それぞれの外周。この物件がD/Eを
-#     持たない場合は出力されません。
-#   cliff2h_red_1, cliff2h_red_2,... = 崖上（がけの下端から敷地側）の2H影響帯の輪郭。ここから2H
-#     以内は要対策範囲です。地理的に離れた検出（例: 敷地の別の場所で単独検出された崖）は同じ
-#     輪郭に繋げず、_1,_2,...の連番で別系列に分かれます。崖上側の崖を検出できていない場合は
-#     出力されません。
-#   cliff2h_cyan_1, cliff2h_cyan_2,... = 崖下（敷地が崖の上にある側。がけの下端から敷地側）の2H影響帯の輪郭。
-#     同上（要対策範囲・連番の考え方も同じ。2H範囲の起点は崖の上下を問わず崖の下端）。
-#     崖下側の崖を検出できていない場合は出力されません。
-# 2列目 seq: 同じdataset内での点の順番（0始まり）。
-# 3列目 x, 4列目 y: 上記座標系での位置（メートル）。
-#
-# 【描画方法】各datasetは閉じたポリゴン（輪郭線）です。同じdataset名の行をseq昇順に直線でつなぎ、
-# 最後の点から最初の点へ戻して閉じてください。
-#
-# 【免責】この2H影響帯は国土地理院DEMからの概算です。正式判断には現地測量・崖上端下端の実測・
-# 行政協議が必要です。
-#
-dataset,seq,x,y
-`;
-  const csv = header + rowsOut.map(r=>r.join(',')).join('\n') + '\n';
-  const blob = new Blob([csv], {type:'text/csv;charset=utf-8'});
-  const url = URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=url;
-  a.download=`kouteisa_${CURRENT_SITE}_cliffband_${new Date().toISOString().slice(0,10)}.csv`;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  setTimeout(()=>URL.revokeObjectURL(url), 1000);
-}
-// bandResult（2H影響帯の面積サマリー欄）の表示文言を、行の配列として取り出す。exportCliffBandImage()
-// の面積サマリーはこれをそのまま転記する（新しい集計はしない＝指示書要求）。<br>区切りをプレーン
-// テキスト化するため、表示中かどうかに関わらず動くようinnerHTMLから直接組み立てる（display:noneでも
-// innerTextは環境によって空になり得るため、それには頼らない）。
-function bandResultLines(){
-  const el=document.getElementById('bandResult');
-  if(!el) return [];
-  const tmp=document.createElement('div');
-  tmp.innerHTML=el.innerHTML.replace(/<br\s*\/?>/gi,'\n');
-  return (tmp.textContent||'').split('\n').map(s=>s.trim()).filter(Boolean);
-}
-// 長い1行を、指定の目安幅(px)に収まる複数行へ機械的に折り返す（SVGの<text>は自動改行しないため）。
-// 句読点・区切り記号の直後を優先して切り、無ければ文字数で強制的に切る（この用途専用の簡易実装、
-// 一般的なテキスト幅測定はしない＝オフスクリーンSVGにcanvas測定を持ち込む複雑さを避ける）。
-function wrapTextJP(text, widthPx, fontSize){
-  const maxChars=Math.max(6, Math.floor(widthPx/fontSize));
-  if(text.length<=maxChars) return [text];
-  const breaks=['。','、','／','/','・',' '];
-  const lines=[]; let rest=text;
-  while(rest.length>maxChars){
-    let cut=-1;
-    for(let i=maxChars;i>Math.floor(maxChars*0.5);i--){ if(breaks.includes(rest[i])){ cut=i+1; break; } }
-    if(cut<0) cut=maxChars;
-    lines.push(rest.slice(0,cut));
-    rest=rest.slice(cut);
-  }
-  if(rest) lines.push(rest);
-  return lines;
-}
-// 2H影響帯を、地図タイルを一切使わない独立したSVG図面としてゼロから描画し、canvas経由でPNG化して
-// {canvas,svgString,W,H}を返す（ダウンロード処理はしない＝呼び出し側のexportCliffBandImage()が行う。
-// ここを分離しておくと、検証時にダウンロードを経由せずcanvas.toDataURL()/getImageData()を直接調べられる）。
-// 地図タイル(GSIタイル)は他オリジンでCORSヘッダーが無くcanvasが汚染されtoDataURL()が例外を投げるため、
-// Leaflet地図のスクリーンショット方式は採用しない（オーケストレータ決定）。
-// 座標変換はcliffBandGeometry()（exportCliffBandCSV()と共有）で作った敷地重心原点のローカル座標を
-// そのままSVG座標へ写像するだけ＝CSVの内容と寸分違わない形状になる。
-function buildCliffBandCanvas(){
-  return new Promise((resolve,reject)=>{
-    const geo=cliffBandGeometry();
-    const allPts=geo.site.concat(...geo.de.map(d=>d.pts), ...geo.red, ...geo.cyan);
-    if(!allPts.length){ reject(new Error('描画する図形がありません')); return; }
-    // drawCellsAndAreas()と同じ出し分け条件（cyanOKの有無）をそのまま流用。
-    // 崖上/崖下の呼び分けはredの有無ではなくcyanの有無で決まる（bandResultの実際の文言と揃える）。
-    const dual=geo.cyan.length>0;
-    const NS='http://www.w3.org/2000/svg';
-    const svg=document.createElementNS(NS,'svg');
-    svg.setAttribute('xmlns',NS);
-    const add=(tag,a,txt)=>{const el=document.createElementNS(NS,tag);for(const k in a)el.setAttribute(k,a[k]);if(txt!=null)el.textContent=txt;svg.appendChild(el);return el;};
-
-    const W=1000, MX=50, MT=92;
-    const eMin=Math.min(...allPts.map(p=>p.e)), eMax=Math.max(...allPts.map(p=>p.e));
-    const nMin=Math.min(...allPts.map(p=>p.n)), nMax=Math.max(...allPts.map(p=>p.n));
-    const spanE0=Math.max(1e-6, eMax-eMin), spanN0=Math.max(1e-6, nMax-nMin);
-    const padM=Math.max(3, spanE0*0.08, spanN0*0.08);   // 図形の周囲に余白（8%、最低3m）
-    const spanE=spanE0+padM*2, spanN=spanN0+padM*2;
-    const plotW=W-MX*2, maxPlotH=760;
-    let scale=plotW/spanE, plotH=spanN*scale;            // まず幅いっぱいに収める倍率
-    if(plotH>maxPlotH){ scale=maxPlotH/spanN; plotH=maxPlotH; }   // 縦に伸びすぎる地形は高さで再計算
-    const usedW=spanE*scale, offX=MX+(plotW-usedW)/2;     // 使う幅がplotWより狭ければ中央寄せ
-    const X=e=>offX+(e-(eMin-padM))*scale;
-    const Y=n=>MT+((nMax+padM)-n)*scale;                  // 北=上（nが大きいほどyが小さい）
-
-    // 背景（白地。ハウスメーカー・不動産への提示資料として印刷向き）。高さは全内容を積み終えてから確定。
-    const bg=add('rect',{x:0,y:0,width:W,height:2000,fill:'#ffffff'});
-
-    // タイトル・生成日時
-    add('text',{x:W/2,y:32,'text-anchor':'middle','font-size':21,'font-weight':700,fill:'#16212e',
-      'font-family':'"Segoe UI",system-ui,"Hiragino Kaku Gothic ProN",Meiryo,sans-serif'},
-      `${SITE.name} 2H影響帯（がけ条例 一次スクリーニング）`);
-    add('text',{x:W/2,y:54,'text-anchor':'middle','font-size':12.5,fill:'#5b6b7a'},
-      `生成日時: ${new Date().toLocaleString('ja-JP')}`);
-    add('line',{x1:MX,y1:70,x2:W-MX,y2:70,stroke:'#dfe6ec','stroke-width':1});
-
-    // プロット枠
-    add('rect',{x:MX,y:MT,width:plotW,height:plotH,fill:'#f5f8fa',stroke:'#c7d2db','stroke-width':1});
-
-    // 図形（敷地→D/E→2H帯の順で、帯を一番上に重ねる）
-    const polyPts=pts=>pts.map(p=>`${X(p.e).toFixed(1)},${Y(p.n).toFixed(1)}`).join(' ');
-    add('polygon',{points:polyPts(geo.site), fill:'rgba(46,204,113,0.12)', stroke:COL.site,'stroke-width':2.5,'stroke-linejoin':'round'});
-    geo.de.forEach(d=>{
-      add('polygon',{points:polyPts(d.pts), fill:'none', stroke:'#7c3aed','stroke-width':2,'stroke-dasharray':'6,4','stroke-linejoin':'round'});
-    });
-    geo.red.forEach(poly=> add('polygon',{points:polyPts(poly),  fill:'rgba(255,59,107,0.32)', stroke:'#ff3b6b','stroke-width':2.5,'stroke-linejoin':'round'}));
-    geo.cyan.forEach(poly=>add('polygon',{points:polyPts(poly), fill:'rgba(0,179,255,0.32)',  stroke:'#00b3ff','stroke-width':2.5,'stroke-linejoin':'round'}));
-
-    // 方位記号（ローカル座標は真北基準なので、単純な上向き矢印でよい＝指示書のとおり）
-    const naX=W-MX-28, naY=MT+40;
-    add('line',{x1:naX,y1:naY+20,x2:naX,y2:naY-14,stroke:'#16212e','stroke-width':2.5});
-    add('polygon',{points:`${naX-7},${naY-4} ${naX+7},${naY-4} ${naX},${naY-18}`, fill:'#16212e'});
-    add('text',{x:naX,y:naY+36,'text-anchor':'middle','font-size':13,'font-weight':700,fill:'#16212e'},'北');
-
-    // スケールバー（図の大きさに応じてキリのいい長さを選ぶ）
-    const niceLens=[1,2,5,10,20,50,100,200,500,1000];
-    let barLenM=niceLens[0];
-    niceLens.forEach(v=>{ if(v<=spanE0*0.3) barLenM=v; });
-    const barX0=MX+16, barY=MT+plotH-18, barPx=barLenM*scale;
-    add('line',{x1:barX0,y1:barY,x2:barX0+barPx,y2:barY,stroke:'#16212e','stroke-width':3});
-    add('line',{x1:barX0,y1:barY-6,x2:barX0,y2:barY+6,stroke:'#16212e','stroke-width':3});
-    add('line',{x1:barX0+barPx,y1:barY-6,x2:barX0+barPx,y2:barY+6,stroke:'#16212e','stroke-width':3});
-    add('text',{x:barX0+barPx/2,y:barY-10,'text-anchor':'middle','font-size':12,fill:'#16212e'}, `${barLenM}m`);
-
-    // 凡例（色の意味：使用可能／崖上2H影響／崖下2H影響／(D/E外周)。2列に並べ、テキスト幅の実測なしで
-    // レイアウトが崩れないようにする）
-    const legendItems=[{color:'#19c37d', label:'使用可能（2H影響の外）'}];
-    if(geo.red.length)  legendItems.push({color:'#ff3b6b', label: dual?'崖上（赤）2H影響（要対策）':'2H影響内（要対策範囲）'});
-    if(geo.cyan.length) legendItems.push({color:'#00b3ff', label:'崖下（シアン）2H影響（要対策）'});
-    if(geo.de.length) legendItems.push({color:'#7c3aed', label:'隣接筆(D/E)外周', dashed:true});
-    let cursorY=MT+plotH+30;
-    const col2X=MX+plotW/2;
-    legendItems.forEach((item,i)=>{
-      const col=i%2, row=Math.floor(i/2);
-      const lx=col===0?MX:col2X, ly=cursorY+row*24;
-      if(item.dashed){ add('line',{x1:lx,y1:ly-4,x2:lx+22,y2:ly-4,stroke:item.color,'stroke-width':2.5,'stroke-dasharray':'4,3'}); }
-      else{ add('rect',{x:lx,y:ly-11,width:22,height:14,fill:item.color,opacity:0.55,stroke:item.color,'stroke-width':1.5}); }
-      add('text',{x:lx+30,y:ly+3,'font-size':13,fill:'#16212e'}, item.label);
-    });
-    cursorY += Math.ceil(legendItems.length/2)*24 + 14;
-
-    // 面積の要約テキスト：bandResultに既に表示されている文言をそのまま転記（新しい集計はしない）
-    bandResultLines().forEach((line,i)=>{
-      const fs = i===0 ? 15.5 : 12.5;
-      wrapTextJP(line, plotW, fs).forEach(w=>{
-        add('text',{x:MX,y:cursorY,'font-size':fs,'font-weight':i===0?700:400,fill:i===0?'#16212e':'#33414d'}, w);
-        cursorY += fs+6;
-      });
-    });
-
-    // 免責（指示書の1文をそのまま使用。既存の免責文言のトーンに揃える）
-    cursorY += 8;
-    wrapTextJP('正式判断には現地測量・崖上端下端の実測・行政協議が必要です。', plotW, 11.5).forEach(w=>{
-      add('text',{x:MX,y:cursorY,'font-size':11.5,fill:'#7a8794'}, w); cursorY += 17;
-    });
-
-    const H=Math.ceil(cursorY+16);
-    svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
-    svg.setAttribute('width',W); svg.setAttribute('height',H);
-    bg.setAttribute('height',H);
-
-    const svgString=new XMLSerializer().serializeToString(svg);
-    const img=new Image();
-    img.onload=()=>{
-      const SCALE=2;   // 高解像度化（不動産・ハウスメーカー提示用に印刷しても粗くならないように）
-      const canvas=document.createElement('canvas');
-      canvas.width=Math.round(W*SCALE); canvas.height=Math.round(H*SCALE);
-      const ctx=canvas.getContext('2d');
-      ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.drawImage(img,0,0,canvas.width,canvas.height);
-      // geo/X/Yも返す＝呼び出し側（検証コード）が「地図上のどのEN座標がcanvas上のどのピクセルか」を
-      // 再計算せずに済む（スクリーンショットが使えない環境でgetImageData()による機械検証を行うための
-      // 最小限の追加。onclick="exportCliffBandImage()"からは使わない値だが、返しても実害はない）。
-      resolve({canvas, svgString, W, H, geo, X, Y, scale});
-    };
-    img.onerror=()=>reject(new Error('SVGの画像化に失敗しました'));
-    // 日本語を含むテキストがあるため、素のbtoaだけだとエラーになる。unescape(encodeURIComponent(...))を
-    // 必ず通す（指示書指定の手法）。
-    img.src='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(svgString)));
-  });
-}
-// がけタブの2H影響帯を、ハウスメーカー・不動産業者向けの提示資料としてPNG画像でダウンロードする
-// （腱さん依頼）。既存exportSitePlannerCSV()/exportCliffBandCSV()と同じくBAND_STRIPS未生成なら
-// 同一文言のアラートで中断し、既存のBlob→<a download>パターンでダウンロードする。
-async function exportCliffBandImage(){
-  if(!BAND_STRIPS.length){ alert('先に「2H影響帯を生成」を実行してください。'); return; }
-  let result;
-  try{ result=await buildCliffBandCanvas(); }
-  catch(e){ console.error(e); alert('画像の生成に失敗しました。'); return; }
-  const url=result.canvas.toDataURL('image/png');
-  const a=document.createElement('a');
-  a.href=url;
-  a.download=`kouteisa_${CURRENT_SITE}_cliffband_${new Date().toISOString().slice(0,10)}.png`;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-}
 // 区画(key)の「使える面積」＝チェックが入っている段（下/上）の使える面積の合計。
 // 「敷地全体」チェックボックス表と、価格シミュレーションの「使える面積比」の両方がこの関数だけを見る
 // （同じ知識を二重に持たない。腱さん指示「これで使える面積として」）。旧priceSimUsableArea()/
@@ -2341,27 +2079,17 @@ function activateSite(id,{first=false, shared=null}={}){
   recompute();
 }
 
-/* ====== 2H影響帯（敷地×崖、1m刻み・レンジ） ====== */
-// 断面の点列：A→Bを step 間隔（終点を含む）で区切り、標高タイルから読む。欠測点は除く（asked=区切った点数）。
-// 測線の断面は DEM.smooth（双線形）・終点まで。帯は BAND_SAMPLING＝旧来と同じ値・同じ点列: 帯の検出 detectCore() は平滑化の
-// 窓が広く、双線形の値を入れると二重にならされて崖を落とす。帯を js/cliff-core.js へ切り替える時にこの指定をやめる
-const BAND_SAMPLING={read:DEM.nearest, toEnd:false};
-async function sampleSectionLL(A,B,step,{read=DEM.smooth, toEnd=true}={}){
+/* ====== 測線の断面の点列・敷地の内外 ====== */
+// A→Bを step 間隔（終点を含む）で区切り、標高タイルの双線形補間で読む。欠測点は除く（asked=区切った点数）。
+// 帯の断面の点列は js/cliff-band-calc.js の sectionPoints()
+async function sampleSectionLL(A,B,step){
   const total=haversine(A,B); const n=Math.max(2,Math.floor(total/step));
   const pts=[];
   for(let i=0;i<=n;i++){const f=Math.min(1,(i*step)/total);pts.push({dist:f*total,lat:A.lat+(B.lat-A.lat)*f,lon:A.lon+(B.lon-A.lon)*f});}
-  if(toEnd && pts[pts.length-1].dist<total-1e-6) pts.push({dist:total,lat:B.lat,lon:B.lon});
+  if(pts[pts.length-1].dist<total-1e-6) pts.push({dist:total,lat:B.lat,lon:B.lon});
   await DEM.prepare({latMin:Math.min(A.lat,B.lat), latMax:Math.max(A.lat,B.lat), lonMin:Math.min(A.lon,B.lon), lonMax:Math.max(A.lon,B.lon)});
-  pts.forEach(p=>{ p.elev=read(p.lat,p.lon).v; });
+  pts.forEach(p=>{ p.elev=DEM.smooth(p.lat,p.lon).v; });
   return Object.assign(pts.filter(p=>p.elev!=null), {asked:pts.length});
-}
-function pointInPoly(e,n,poly){ // poly: [{e,n}]
-  let inside=false;
-  for(let i=0,j=poly.length-1;i<poly.length;j=i++){
-    const xi=poly[i].e,yi=poly[i].n,xj=poly[j].e,yj=poly[j].n;
-    if(((yi>n)!==(yj>n)) && (e<(xj-xi)*(n-yi)/(yj-yi)+xi)) inside=!inside;
-  }
-  return inside;
 }
 function pointInSite(lat,lon){
   let inside=false;
@@ -2403,574 +2131,8 @@ function clipToSite(s,e){ // 線分s->eのうちABC敷地内またはD/E内の�
   for(let i=0;i<ts.length-1;i++){const tm=(ts[i]+ts[i+1])/2,mp=lp(tm); if(inSiteOrDE(mp.lat,mp.lon)) return [lp(ts[i]),lp(ts[i+1])];}
   return null;
 }
-let BAND_STRIPS=[];   // {samples,startLL,endLL,base,baseEN,up,twoH,reach,none}
 function showLoading(msg){const l=document.getElementById('loading');document.getElementById('loadingMsg').textContent=msg||'計算中…';l.classList.add('on');}
 function hideLoading(){document.getElementById('loading').classList.remove('on');}
-/* ====== 帯の片側の崖検出と、「土地側の切り口で崖が止まった」時の延長再判定（2026-10-09・B5） ======
-   帯は断面ごとに、土地の縁（＋OVERLAP 3m）で点列(sub)を切って detectCore() にかける。ところが斜面が土地の内側へ
-   続く断面では、「下端を通る30度線を超える領域」（崖の最高部Qを探す範囲）がその切り口まで続いて detectCore() が 'short' を返し、
-   切り口の向こうにある最高部を見落として H を過小評価していた（函南: 帯35断面中27断面が short。その断面を全区間で判定した H より
-   最大2.7m低い＝2H範囲を最大5.4m狭く出す＝危険側）。条例の崖高は「下端を通る30度線を超える部分の最高部まで」なので、
-   切り口で止めてはいけない。
-   → short で、かつ30度線を超える領域の終端が土地側の端から2点以内の時だけ、sub を土地の内側へ 10m ずつ延ばして判定し直す
-   （土地の反対縁まで）。★条件を「Qが端から2点以内」にしない: 函南の short 27本のうちQが端にあったのは7本だけで、残り20本は
-   Qが数点手前にあっても領域は切り口まで続いており（切り口の向こうに更に高い所がある）、Qで絞ると全区間判定との差が最大2.7m残った。
-   採用の条件（ガード）: 崖下端 foot が延長前と同じ点（1.0m以内）・種別(赤/シアン)が同じ・H が延長前以上。満たさない延長
-   （別の崖を拾った等）は採らず、直前に採用した結果（無ければ延長前の結果）を使い detStatus='short' のまま残す。
-   赤側（外が高い＝領域の終端が外側の端）の short は対象外（±30mマージンの話。DESIGN.md §4）。
-   結果に ext（試行の記録: adopted/reason/H0/H1…）を持たせ、検査と画面の注意書きがどの断面で何が起きたかを辿れるようにする。 */
-const STRIP_EXT_STEP_M=10;       // 延長の刻み
-const STRIP_EXT_NEAR_PTS=2;      // 領域の終端が土地側の端からこの点数以内なら「切り口まで続いている」とみなす
-const STRIP_EXT_FOOT_TOL_M=1.0;  // 延長後の崖下端が延長前と同じ点とみなす距離
-// sub（点列）から崖を1つ検出して崖下端(foot)・Hの最高部(crest)・種別を返す。intoSign=+1:上側sub(土地=+a方向=末尾側)/-1:下側sub(土地=先頭側)
-function detectStripCliff(sub,intoSign){
-  if(sub.length<5) return null;
-  const det=detectCore(sub);
-  if(!((det.status==='ok'||det.status==='short')&&det.baseK!=null)) return null;
-  // Q／30度線を超える領域の終端 の sub 内の添字（detectCore が低い側から読み直す=P の並びとは別なので si を使う）
-  const qSi=det.P[det.qK].si, endSi=det.P[det.endK].si;
-  const foot=sub[det.P[det.baseK].si], crest=sub[qSi];
-  const H=crest.elev-foot.elev; if(H<=0) return null;
-  const outer=intoSign>0?sub[0]:sub[sub.length-1];        // 敷地から遠い端
-  const edge =intoSign>0?sub[sub.length-1]:sub[0];         // 敷地縁側の端
-  const type=(outer.elev>edge.elev)?'red':'cyan';          // 外側が高い→崖上(赤)/低い→崖下(シアン)
-  return {type, foot, crest, H, detStatus:det.status, qSi, endSi, n:sub.length};
-}
-// sub0（samples の連続した部分列）の土地側の端を、土地の内側へ STRIP_EXT_STEP_M×k だけ延ばした点列を返す（k=1,2,…）。
-// limitA＝延長してよい限界（土地の反対縁のa座標）。k-1回目で既に限界に達していた（もう延ばせない）なら null。m＝元の端から延びた距離
-function growSubToLand(samples,sub0,intoSign,aStart,limitA,k){
-  if(!sub0.length) return null;
-  const a=s=>aStart+s.dist, EPS=1e-9;
-  if(intoSign>0){
-    const a0=a(sub0[sub0.length-1]);
-    if(a0+STRIP_EXT_STEP_M*(k-1)>=limitA-EPS) return null;      // 前の回で限界まで延ばし済み（k=1なら延ばす余地が最初から無い）
-    const to=Math.min(a0+STRIP_EXT_STEP_M*k, limitA);
-    return {sub:sub0.concat(samples.filter(s=>a(s)>a0+EPS && a(s)<=to+EPS)), m:to-a0};
-  }
-  const a0=a(sub0[0]);
-  if(a0-STRIP_EXT_STEP_M*(k-1)<=limitA+EPS) return null;
-  const to=Math.max(a0-STRIP_EXT_STEP_M*k, limitA);
-  return {sub:samples.filter(s=>a(s)<a0-EPS && a(s)>=to-EPS).concat(sub0), m:a0-to};
-}
-// 崖の検出＋延長再判定。growSub(k)＝growSubToLand のk回目（無ければ延長しない）。戻り: detectStripCliff の結果＋ext（延長を試みた時だけ）
-function refineStripCliff(sub,intoSign,growSub){
-  const first=detectStripCliff(sub,intoSign);
-  if(!first) return null;
-  const atLandEnd=(r,si)=>intoSign>0 ? (r.n-1-si)<=STRIP_EXT_NEAR_PTS : si<=STRIP_EXT_NEAR_PTS;   // sub の土地側の端から2点以内か
-  const nearLand=r=>atLandEnd(r,r.endSi);   // 30度線を超える領域が土地側の切り口まで続いている（Qが端にある場合を含む＝Q≦終端）
-  if(first.detStatus!=='short' || !nearLand(first) || !growSub) return first;
-  let cur=first, steps=0, m=0, reason='limit';
-  for(let k=1;k<=100;k++){   // 100＝暴走防止の上限（10m×100＝1km。通常は growSub が土地の反対縁で null を返して終わる）
-    const g=growSub(k);
-    if(!g){ reason='limit'; break; }                                        // 土地の反対縁まで延ばし切った
-    const r=detectStripCliff(g.sub,intoSign);
-    if(!r){ reason='no_cliff'; break; }
-    if(haversine(r.foot,first.foot)>STRIP_EXT_FOOT_TOL_M){ reason='foot_moved'; break; }   // 別の崖を拾った
-    if(r.type!==first.type){ reason='type_changed'; break; }
-    if(r.H<cur.H-1e-9){ reason='h_decreased'; break; }
-    cur=r; steps++; m=g.m;
-    if(!(r.detStatus==='short' && nearLand(r))){ reason=(r.detStatus==='short')?'not_at_cut':'resolved'; break; }   // 領域が切り口の手前で終わった
-  }
-  // qAtEnd0＝参考: 当初の指示『Qが端から2点以内』だけを条件にした場合に、この断面が延長の対象だったか
-  return Object.assign({}, cur, {ext:{tried:true, adopted:steps>0, reason, steps, m, H0:first.H, H1:cur.H, status0:first.detStatus, status1:cur.detStatus,
-                                      qAtEnd0:atLandEnd(first,first.qSi), foot0:{lat:first.foot.lat,lon:first.foot.lon}, crest0:{lat:first.crest.lat,lon:first.crest.lon}}});
-}
-async function generateBand(){
-  if(siteLatLngs.length<3){alert('先に敷地を配置してください。');return;}
-  const useRefLine = !!(REF_LINE.a && REF_LINE.b);   // 基準線が指定済みならそちらを優先（2026-08-22追加）
-  const A=POINTS.top, B=POINTS.bottom;            // 測線は「向き」だけ使用（位置は無視）。基準線が無い時のフォールバック
-  // 置いていない仮の点の向きでは計算しない（向きが合わないと崖を見落として使える面積が広く出る）
-  if(!useRefLine && !(A.placed && B.placed)){alert('先に地図を2回クリックして、崖を横断する向きに測線を置いてください（または基準線を指定してください）。');return;}
-  if(!useRefLine && haversine(A,B)<3){alert('測線が短すぎます。崖を横断する“向き”に測線を置いてください（位置は敷地基準で無視します）。');return;}
-  const mul=parseFloat(document.getElementById('pMul').value)||2;
-  let step=Math.max(0.5,parseFloat(document.getElementById('pStep').value)||0.5);
-  const cLat=siteLatLngs.reduce((s,p)=>s+p.lat,0)/siteLatLngs.length;
-  const cLon=siteLatLngs.reduce((s,p)=>s+p.lon,0)/siteLatLngs.length;
-  const ref={lat:cLat,lon:cLon}, mLat=111320, mLon=111320*Math.cos(rad(cLat));
-  const toEN=p=>({e:(p.lon-ref.lon)*mLon, n:(p.lat-ref.lat)*mLat});
-  const toLL=(e,n)=>({lat:ref.lat+n/mLat, lon:ref.lon+e/mLon});
-  // 断面の向き(De,Dn)＝崖を横断する方向／(Fe,Fn)＝断面を並べる方向。基準線があればそれに直交させ、
-  // 無ければ従来通り測線(A→B)の向きを使う。符号（どちらが+か）はdetectStripSide()のintoSign方式が
-  // 断面ごとの相対位置だけで決めるため、どちらの分岐でも下流の判定に影響しない（DESIGN.md §4参照）。
-  let De,Dn,Fe,Fn;
-  if(useRefLine){
-    const Ren=toEN(REF_LINE.a), Rbn=toEN(REF_LINE.b);
-    let Re=Rbn.e-Ren.e, Rn=Rbn.n-Ren.n; const RLen=Math.hypot(Re,Rn)||1; Re/=RLen; Rn/=RLen;
-    Fe=Re; Fn=Rn;      // 断面を並べる向き＝基準線に沿う
-    De=Rn; Dn=-Re;     // 断面が伸びる向き＝基準線に直交
-  } else {
-    const Aen=toEN(A),Ben=toEN(B); let De0=Ben.e-Aen.e,Dn0=Ben.n-Aen.n; const L0=Math.hypot(De0,Dn0)||1;
-    De=De0/L0; Dn=Dn0/L0;
-    Fe=-Dn; Fn=De;
-  }
-  const sEN=siteLatLngs.map(toEN);
-  // 2026-08-21（項目2）：D/E（隣接2筆）を持つ物件は、断面(strip)を生成する範囲(aMin/aMax/bMin/bMax)を
-  // D/Eの外周まで広げる（generateFlat()と同じ「sEN.push」パターン）。ABCのみの範囲だとD/Eがこの外に
-  // 出た場合、そこには断面が1本も生成されずD/E部分の崖検出自体が起こらない（後段のセルbboxを広げても
-  // 無意味）。D/Eを持たない物件はdeTerrainPolys()が空配列を返すため無害（挙動は従来と完全に同一）。
-  // 2026-08-22：deSubAreaPolys()ではなくdeTerrainPolys()を使う（D/E非表示化でがけ検出範囲まで
-  // 縮んでしまい崖の検出漏れが起きた「デグレード」の修正。deTerrainPolysのコメント参照）。
-  deTerrainPolys().forEach(d=>d.latlngs.forEach(p=>sEN.push(toEN(p))));
-  const aArr=sEN.map(p=>p.e*De+p.n*Dn), bArr=sEN.map(p=>p.e*Fe+p.n*Fn);
-  const aMin=Math.min(...aArr),aMax=Math.max(...aArr),bMin=Math.min(...bArr),bMax=Math.max(...bArr);
-  // sub-strip から崖を1つ検出し「崖下端→敷地内へ2H」を返す。intoSign=+1:上側sub(敷地内=+a方向)/-1:下側sub
-  // （2026-08-21：両崖モード専用だったものを、単崖モードの片側ずつ検出（下記）でも使うため共通化。ロジックは無変更）
-  // 2026-10-08（B4・腱さん決定 消込表#799）：2Hの起点は崖の上下を問わず常に崖下端（静岡県条例第10条
-  // 「がけの下端からの水平距離ががけの高さの2倍以内」）。以前は敷地が崖の上にある側（シアン）だけ上端から測っていた。
-  // 返す foot/crest は検出に使ったsubのサンプルそのもの（崖下端／H算定の最高部）。断面を開いた時にチャートが
-  // 帯と同じ崖を見せるために持たせる（showStripSection()・B2）。
-  // 2026-10-09（B5）：崖の検出は refineStripCliff()（detectCore＋「30度線を超える領域が土地側の切り口まで続く(short)時は土地の内側へ延長して再判定」）。
-  // growSub(k)＝sub を土地の内側へ延ばす関数（growSubToLand）。両崖モードも単崖モードも同じこの1本を通る。
-  const detectStripSide=(sub,intoSign,growSub)=>{
-    const r=refineStripCliff(sub,intoSign,growSub);
-    if(!r) return null;
-    const {type,foot,crest,H}=r;
-    const twoH=mul*H;
-    const footEN=toEN(foot);
-    const reach=toLL(footEN.e+intoSign*De*twoH, footEN.n+intoSign*Dn*twoH); // 崖下端から敷地内へ2H
-    return {type, base:{lat:foot.lat,lon:foot.lon}, reach, twoH, H, foot, crest, detStatus:r.detStatus, ext:r.ext};
-  };
-  // detectStripSide()の結果を断面recの赤(rec.base...)／シアン(rec.cyan)へ書く。両崖モードと単崖モードで共通。
-  // detStatus＝detectCore()の判定結果('ok'|'short')。'short'＝崖の最高部が点列の端に達している（延長再判定をしても止まった時の警告用）
-  // ext＝延長再判定を試みた記録（B5。試みていなければ undefined。共有URL・保存データには入れない）
-  const putStripSide=(rec,r)=>{ if(!r) return;
-    if(r.type==='red' && !rec.base){ rec.base=r.base; rec.reach=r.reach; rec.twoH=r.twoH; rec.H=r.H; rec.foot=r.foot; rec.crest=r.crest; rec.detStatus=r.detStatus; rec.ext=r.ext; }
-    else if(r.type==='cyan' && !rec.cyan){ rec.cyan={base:r.base,reach:r.reach,twoH:r.twoH,H:r.H,foot:r.foot,crest:r.crest,detStatus:r.detStatus,ext:r.ext}; }
-  };
-  /* ===== 両崖（崖上＋崖下）モード：敷地の両側で崖を検出し2本の2H帯を重ねる ===== */
-  if(SITE.twoSided){
-    const aStart=aMin-60, aEnd=aMax+60;   // 左右対称マージン
-    const nStrip=Math.floor((bMax-bMin)/1.0);
-    let ptsPer=Math.floor((aEnd-aStart)/step);
-    while(ptsPer*(nStrip+1)>8000){ step*=1.5; ptsPer=Math.floor((aEnd-aStart)/step); }
-    if(nStrip>90 && !confirm(`帯 ${nStrip+1} 本・約${ptsPer*(nStrip+1)}点を取得します。時間がかかります。続行?`)) return;
-    showLoading('がけ条例 該当範囲を計算中…（両崖・最大1〜2分）');
-    const prog=document.getElementById('bandProg'); bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers(); BAND_STRIPS=[];
-    let cnt=0;
-    try{
-      for(let b=bMin;b<=bMax+1e-6;b+=1.0){
-        const startLL=toLL(aStart*De+b*Fe, aStart*Dn+b*Fn);
-        const endLL  =toLL(aEnd*De+b*Fe,   aEnd*Dn+b*Fn);
-        const samples=await sampleSectionLL(startLL,endLL,step,BAND_SAMPLING);
-        cnt++; if(prog) prog.textContent=`生成中 ${cnt}/${nStrip+1} 本`;
-        document.getElementById('loadingMsg').textContent=`がけ条例 該当範囲を計算中… ${cnt}/${nStrip+1} 断面`;
-        const rec={samples,startLL,endLL};
-        const upSub=samples.filter(s=>(aStart+s.dist)<=aMin);  // 敷地の外側〜縁（一方）
-        const dnSub=samples.filter(s=>(aStart+s.dist)>=aMax);  // 敷地の縁〜外側（他方）
-        // B5: 崖が敷地の内側へ続く時は土地の反対縁（固定bboxの反対側 aMax／aMin）まで延ばして判定し直す
-        [detectStripSide(upSub,+1,k=>growSubToLand(samples,upSub,+1,aStart,aMax,k)),
-         detectStripSide(dnSub,-1,k=>growSubToLand(samples,dnSub,-1,aStart,aMin,k))].forEach(r=>putStripSide(rec,r));
-        if(!rec.base && !rec.cyan) rec.none=true;
-        BAND_STRIPS.push(rec);
-      }
-    } catch(e){ alert(e.message); clearBand(); return; }
-    finally { hideLoading(); }
-    drawBand();
-    BAND_DONE=true; measureLayer.clearLayers();
-    const rc=BAND_STRIPS.filter(s=>s.base).length, cc=BAND_STRIPS.filter(s=>s.cyan).length;
-    if(prog) prog.textContent=`完了：崖上(赤)${rc}本・崖下(シアン)${cc}本 検出${useRefLine?'（基準線に直交）':''}`;
-    drawCellsAndAreas(toEN,toLL,cLat,cLon);
-    saveBandAuto();   // 消込表#266：生成完了時に物件別へ自動保存（最新1個）
-    return;
-  }
-  /* ===== 単崖モード（2026-08-21 再設計：敷地の両側を別々に検出する） =====
-     旧実装は断面(strip)全体を1本のプロファイルとしてdetectCore()にかけ「支配的な崖1つ」だけを
-     採用していた。平井のような「丘（道路の上の崖）→敷地→川→対岸」という谷型のプロファイルでは、
-     detectCore()の読み取り起点ヒューリスティック（lowAtStart＝両端の低い方から読む）が意味を失い、
-     ①どちらの崖が検出されるかがDEMの0.1mノイズ次第で断面ごとに変わる（87本中30本しか検出できず
-     帯が虫食いになる）②検出されても片側の崖しか帯にならない（E区画側の道路上崖とD区画側の川崖は
-     両方実在するのに、常にどちらかが黙って落ちる）という2つの実害があった（腱さん報告
-     「断面図1本だとEはほとんど影響内なのに帯だとちょっとしか重ならない」の正体。docs/BUGLOG.md参照）。
-     両崖モードと同じ「片側ずつのsub-stripでdetectStripSide()」方式に統一する。分割位置は
-     両崖モードのような固定bbox(aMin/aMax)ではなく、断面ごとの実際の土地（ABC＋D/E）の縁で切る
-     （多角形が斜めの部分でも縁の外側だけを崖検出の対象にするため）。さらに各subは
-     「内部の最低点（谷底）で打ち切る」＝川の対岸の斜面など、谷を挟んだ向こう側の地形を
-     こちら側の崖のHに算入しない（対岸の緩斜面をノイズで崖と誤認する事故も防ぐ）。 */
-  /* マージンは左右対称±30m（旧: 上側10m/下側60mの非対称＝上側の崖の稜線が10m以内に無いと
-     切れてHを過小評価していた）。±60にしない理由: 総点数上限(8000)の制約下でマージンを広げると
-     点間隔が自動で粗くなり（実測: ±60で2.25m）、H=2.5〜3m級の小さな崖（例: 平井D区画の川縁）が
-     2m平滑化と合わさって30°判定から消える＝「検出の届く距離」より「検出の分解能」を優先する。
-     ±30mで取りこぼすのは「30m先から2Hが敷地に届く崖」＝H15m級以上のみ（当該物件には存在しない。
-     必要になったら上限とセットで拡張する）。 */
-  const aStart=aMin-30, aEnd=aMax+30;
-  const nStrip=Math.floor((bMax-bMin)/1.0);
-  let ptsPer=Math.floor((aEnd-aStart)/step);
-  while(ptsPer*(nStrip+1)>8000){ step*=1.5; ptsPer=Math.floor((aEnd-aStart)/step); }
-  if(nStrip>90 && !confirm(`帯 ${nStrip+1} 本・約${ptsPer*(nStrip+1)}点を取得します。時間がかかります。続行?`)) return;
-  showLoading('がけ条例 該当範囲を計算中…（最大1〜2分ほどお待ちください）');
-  const prog=document.getElementById('bandProg'); bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers(); BAND_STRIPS=[];
-  // 断面（b固定の直線）と土地（ABC＋D/E）の交差のa範囲。無交差ならnull（そのstripは土地を通らない）
-  // 2026-08-22：deSubAreaPolys()ではなくdeTerrainPolys()を使う（同上のデグレード修正）。
-  const landPolysEN=[siteLatLngs.map(toEN), ...deTerrainPolys().map(d=>d.latlngs.map(toEN))];
-  const landIntervalA=(b)=>{
-    const as=[];
-    landPolysEN.forEach(poly=>{
-      for(let i=0;i<poly.length;i++){
-        const p=poly[i], q=poly[(i+1)%poly.length];
-        const cP=p.e*Fe+p.n*Fn, cQ=q.e*Fe+q.n*Fn;
-        if((cP>b)===(cQ>b)) continue;
-        const t=(b-cP)/(cQ-cP);
-        const aP=p.e*De+p.n*Dn, aQ=q.e*De+q.n*Dn;
-        as.push(aP+t*(aQ-aP));
-      }
-    });
-    return as.length ? [Math.min(...as), Math.max(...as)] : null;
-  };
-  // subを「内部の谷底」で打ち切る。keepHead=true:先頭(縁側)〜谷底を残す/false:谷底〜末尾(縁側)を残す。
-  // 「谷」と認めるのは【縁の標高から1m以上下がり、その先（外側）で谷底から1m以上登り返す】場合だけ。
-  // 単なる平坦面の±0.1m DEMノイズの極小を谷底と誤認すると、そこで切って崖ごと捨ててしまう
-  // （初版実装で実際に発生：道路の平坦面(23.9/24.0の揺れ)の途中を谷底と誤認し、上側の崖(H≈5m)を
-  //  含むsubが3点まで縮んで検出不能になった）。
-  const trimAtValley=(sub,keepHead)=>{
-    if(sub.length<3) return sub;
-    const edgeElev = keepHead ? sub[0].elev : sub[sub.length-1].elev;
-    const vmin=Math.min(...sub.map(s=>s.elev));
-    // 谷底の位置＝最小値のうち縁から最も遠い出現（底の平坦部分を縁側に残す）
-    let mi=-1;
-    sub.forEach((s,i)=>{ if(s.elev<=vmin+1e-9){ if(mi<0 || (keepHead ? i>mi : i<mi)) mi=i; } });
-    if(mi<=0||mi>=sub.length-1) return sub;
-    const outer = keepHead ? sub.slice(mi+1) : sub.slice(0,mi);
-    const outerMax=Math.max(...outer.map(s=>s.elev));
-    if(!(edgeElev-vmin>=1.0 && outerMax-vmin>=1.0)) return sub;   // 本物の谷でなければ切らない
-    return keepHead ? sub.slice(0,mi+1) : sub.slice(mi);
-  };
-  let cnt=0;
-  try{
-    for(let b=bMin;b<=bMax+1e-6;b+=1.0){
-      const startLL=toLL(aStart*De+b*Fe, aStart*Dn+b*Fn);
-      const endLL  =toLL(aEnd*De+b*Fe,   aEnd*Dn+b*Fn);
-      const samples=await sampleSectionLL(startLL,endLL,step,BAND_SAMPLING);
-      cnt++; if(prog) prog.textContent=`生成中 ${cnt}/${nStrip+1} 本`;
-      document.getElementById('loadingMsg').textContent=`がけ条例 該当範囲を計算中… ${cnt}/${nStrip+1} 断面`;
-      const rec={samples,startLL,endLL};
-      const lint=landIntervalA(b);
-      if(lint){
-        const OVERLAP=3;   // 土地の縁を3mだけ跨いで含める（縁ぴったりの崖ヘリ・下端を取りこぼさない）
-        // samplesのdistはaStart起点なので a = aStart + dist
-        const upFull=samples.filter(s=>(aStart+s.dist)<=lint[0]+OVERLAP);   // 上側: 外〜縁（縁側が末尾）
-        const dnFull=samples.filter(s=>(aStart+s.dist)>=lint[1]-OVERLAP);   // 下側: 縁〜外（縁側が先頭）
-        const upSub=trimAtValley(upFull,false);   // 谷底〜縁側だけ残す（谷の向こうの丘を捨てる）
-        const dnSub=trimAtValley(dnFull,true);    // 縁側〜谷底だけ残す（川の対岸を捨てる）
-        // B5: 崖が敷地の内側へ続く（30度線を超える領域が土地側の切り口まで続いて short になった）時は、土地の反対縁（lint[1]／lint[0]）まで 10m ずつ延ばして判定し直す。
-        // 延ばすのは土地側の端だけ（谷底で切った外側の端はそのまま。再トリムしない）
-        [detectStripSide(upSub,+1,k=>growSubToLand(samples,upSub,+1,aStart,lint[1],k)),
-         detectStripSide(dnSub,-1,k=>growSubToLand(samples,dnSub,-1,aStart,lint[0],k))].forEach(r=>putStripSide(rec,r));
-      }
-      if(!rec.base && !rec.cyan) rec.none=true;
-      BAND_STRIPS.push(rec);
-    }
-  } catch(e){ alert(e.message); clearBand(); return; }
-  finally { hideLoading(); }
-  drawBand();
-  BAND_DONE=true; measureLayer.clearLayers();
-  const rc2=BAND_STRIPS.filter(s=>s.base).length, cc2=BAND_STRIPS.filter(s=>s.cyan).length;
-  if(prog) prog.textContent=`完了：崖上(赤)${rc2}本・崖下(シアン)${cc2}本 検出（全${cnt}断面）${useRefLine?'（基準線に直交）':''}`;
-  drawCellsAndAreas(toEN,toLL,cLat,cLon);
-  saveBandAuto();   // 消込表#266：生成完了時に物件別へ自動保存（最新1個）
-}
-/* 敷地格子の使用可否を着色＋面積ラベル（生成・共有で共通） */
-function drawCellsAndAreas(toEN,toLL,cLat,cLon){
-  cellLayer.clearLayers();
-  const redOK=BAND_STRIPS.filter(s=>s.base);
-  const cyanOK=BAND_STRIPS.filter(s=>s.cyan);
-  const el=document.getElementById('bandResult'); el.style.display='block';
-  if(redOK.length<2 && cyanOK.length<2){ el.innerHTML='崖を検出できた帯が不足。敷地の配置や測線の“向き”を確認してください。'; return; }
-  // 影響帯ポリゴン（崖ヘリライン→2H影響ライン）。これに対する内外で判定＝描画と一致。
-  // 2026-08-21：地理的に連続したまとまりごとに複数ポリゴンへ分割する（bandRuns()参照。単純に
-  // redOK/cyanOK全体を1本のリボンにすると、離れた場所の孤立検出まで繋いだ「スパイク」ができる）。
-  const encRedList = bandRuns(bandItemsRed()).map(run=>runToPolygon(run, p=>p));
-  const encCyanList = bandRuns(bandItemsCyan()).map(run=>runToPolygon(run, p=>p));
-  // 2026-08-21（項目2）：D/E（隣接2筆）もセルの走査・採否判定に含める。drawCutFillOutlines()と同じ
-  // 「pointInPoly()（ABC） || D/EのいずれかのpointInPoly()」のOR判定パターンを流用（D/Eを持たない
-  // 物件はdeTerrainPolys()が空配列を返すため、pointInPoly(sEN)単体と同じ結果になり無害）。
-  // 2026-08-22：deSubAreaPolys()ではなくdeTerrainPolys()を使う（同上のデグレード修正。この走査範囲・
-  // 使用可/影響内の面積タリーはがけ判定タブ自身の物理的な集計であり、D/E非表示化の対象外）。
-  const des=deTerrainPolys();
-  const desEN=des.map(d=>({key:d.key, en:d.latlngs.map(toEN)}));
-  const sEN=siteLatLngs.map(toEN);
-  const bboxEN=sEN.concat(...desEN.map(d=>d.en));   // 走査範囲(bbox)もD/Eの外周まで広げる
-  const eMin=Math.min(...bboxEN.map(p=>p.e)),eMax=Math.max(...bboxEN.map(p=>p.e));
-  const nMin=Math.min(...bboxEN.map(p=>p.n)),nMax=Math.max(...bboxEN.map(p=>p.n));
-  let total=0,usable=0,redA=0,cyanA=0,both=0;
-  for(let e=eMin;e<=eMax;e+=1) for(let n=nMin;n<=nMax;n+=1){
-    if(!pointInPoly(e+0.5,n+0.5,sEN) && !desEN.some(d=>pointInPoly(e+0.5,n+0.5,d.en))) continue;
-    total++;
-    const c=toLL(e+0.5,n+0.5);
-    const inRed = encRedList.some(poly=>pointInLLPoly(c.lat,c.lon,poly));
-    const inCyan= encCyanList.some(poly=>pointInLLPoly(c.lat,c.lon,poly));
-    let col;
-    if(inRed&&inCyan){col='#a05cff';both++;}
-    else if(inRed){col='#ff3b6b';redA++;}
-    else if(inCyan){col='#00b3ff';cyanA++;}
-    else {col='#19c37d';usable++;}
-    const sw=toLL(e,n), ne=toLL(e+1,n+1);
-    L.rectangle([[sw.lat,sw.lon],[ne.lat,ne.lon]],{stroke:false,fillColor:col,fillOpacity:.30,interactive:false}).addTo(cellLayer);
-  }
-  const area=polygonArea(siteLatLngs), f=x=>x.toFixed(0);
-  // D/E面積は別地（ABC敷地には含まれない）。price-sim側の既存表現「DE小計（別地・敷地面積には
-  // 含まれない）」（priceSimGroupRowsHTML()）に文言を揃え、ABCの面積とは別行で示す（指示書要求）。
-  const deArea=des.reduce((s,d)=>s+polygonArea(d.latlngs),0);
-  const deLbl = deArea ? `<br><span style="color:#c9a3ff">DE 約${f(deArea)}㎡</span>（別地・敷地面積には含まれない）` : '';
-  const deNote = deArea ? `／判定はABC＋隣接筆(D/E)を合わせた範囲で実施` : '';
-  if(encCyanList.length){   // 両崖モード：4分類表示
-    L.marker([cLat,cLon],{interactive:false,icon:L.divIcon({className:'',iconSize:null,iconAnchor:[0,0],
-      html:`<div class="arealbl">敷地 ${f(area)}㎡${deArea?`／DE ${f(deArea)}㎡`:''}<br><span class="g">使用可 ${f(usable)}㎡</span><br><span style="color:#ff6b8a">崖上 ${f(redA)}</span> / <span style="color:#38bdf8">崖下 ${f(cyanA)}</span> / <span style="color:#c9a3ff">両 ${f(both)}</span> ㎡</div>`})}).addTo(bandLayer);
-    el.innerHTML=`<b>敷地 約${f(area)}㎡</b>${deLbl}（格子1m概算）<br>■ 使用可能（両方の2H影響の外）：<b>約${f(usable)}㎡</b><br>■ 崖上（赤）の影響のみ：約${f(redA)}㎡<br>■ 崖下（シアン）の影響のみ：約${f(cyanA)}㎡<br>■ 両方の影響（紫）：約${f(both)}㎡<br>■ 要対策 合計（使用可以外）：<b>約${f(total-usable)}㎡</b><br><span class="src">緑=使用可／赤=崖上2H内／シアン=崖下2H内／紫=両方。太線＝各2H影響ライン。薄い灰線=各断面（クリック/←→で切替）${deNote}。正式判断は実測断面図・設計者・行政協議。</span>`;
-  } else {       // 単崖モード：従来表示（函南など）
-    const enclosed=encRedList.reduce((s,p)=>s+polygonArea(p),0);
-    L.marker([cLat,cLon],{interactive:false,icon:L.divIcon({className:'',iconSize:null,iconAnchor:[0,0],
-      html:`<div class="arealbl">敷地 ${f(area)}㎡${deArea?`／DE ${f(deArea)}㎡`:''}<br><span class="g">使用可 ${f(usable)}㎡</span> / <span class="r">影響内 ${f(total-usable)}㎡</span></div>`})}).addTo(bandLayer);
-    el.innerHTML=`<b>敷地 約${f(area)}㎡</b>${deLbl}（格子1m概算）<br>■ 使用可能（2H影響の外）：<b>約${f(usable)}㎡</b><br>■ 2H影響内（要対策面積）：<b>約${f(total-usable)}㎡</b><br>■ がけ対策対象面積（2Hライン囲み）：約${f(enclosed)}㎡<br><span class="src">緑=使用可/赤=影響内。赤線=2H影響ライン。薄い灰線=各断面（クリック/←→で切替）${deNote}。正式判断は実測断面図・設計者・行政協議。</span>`;
-  }
-}
-function clearBand(){
-  bandLayer.clearLayers(); selLayer.clearLayers(); cellLayer.clearLayers();
-  BAND_STRIPS=[]; BAND_DONE=false; curStrip=-1;
-  const r=document.getElementById('bandResult'); if(r){r.style.display='none';r.textContent='';}
-  recompute();
-}
-function drawBand(){
-  bandLayer.clearLayers();
-  // 各断面：敷地内に収まる部分だけ薄線＋太い透明線（クリックで断面図）
-  BAND_STRIPS.forEach((st,i)=>{
-    const clip=clipToSite(st.startLL,st.endLL);
-    if(!clip) return;
-    const ll=[[clip[0].lat,clip[0].lon],[clip[1].lat,clip[1].lon]];
-    L.polyline(ll,{color:'#9fb0c0',weight:1.5,opacity:.45,interactive:false}).addTo(bandLayer);
-    const hit=L.polyline(ll,{color:'#ffffff',weight:14,opacity:0,interactive:true}).addTo(bandLayer);
-    hit.on('click',()=>showStripSection(i));
-    hit.on('mouseover',()=>hit.setStyle({opacity:.14}));
-    hit.on('mouseout',()=>hit.setStyle({opacity:0}));
-    hit.bindTooltip('クリックで断面図',{sticky:true});
-  });
-  const redOK=BAND_STRIPS.filter(s=>s.base);
-  // 2026-08-21：単崖モードでも両側検出（赤＋シアン）が出るようになったため、
-  // 文言の出し分けはSITE.twoSidedではなく「実際に両方検出されたか」で行う
-  const dual = redOK.length>=2 && BAND_STRIPS.filter(s=>s.cyan).length>=2;
-  // 2026-08-21：赤runsごとに個別描画する（bandRuns()参照）。単純にredOK全体を1本のリボンにすると、
-  // 地理的に離れた孤立検出（未検出の断面を挟んで数十m離れた場所で単発検出した崖など）まで
-  // 直線で繋いでしまい、敷地を横切る「スパイク」になっていた（腱さん報告「またA区画のほうに
-  // 変なスパイク出てる」）。runが2本未満（孤立1点）のものはbandRuns()側で自動的に除外される。
-  bandRuns(bandItemsRed()).forEach(run=>{
-    const baseLine=run.map(x=>[x.base.lat,x.base.lon]);
-    const reachLine=run.map(x=>[x.reach.lat,x.reach.lon]);
-    L.polygon(baseLine.concat(reachLine.slice().reverse()),{stroke:false,fillColor:'#ff3b6b',fillOpacity:.14,interactive:false}).addTo(bandLayer);
-    L.polyline(baseLine,{color:'#ffb020',weight:2,interactive:false}).addTo(bandLayer).bindTooltip(dual?'崖上側 崖ヘリライン':'崖下端ライン',{sticky:true});
-    L.polyline(reachLine,{color:'#ff3b6b',weight:4,interactive:false}).addTo(bandLayer).bindTooltip(dual?'崖上側 2H影響ライン（赤）':'2H影響ライン',{sticky:true});
-  });
-  bandRuns(bandItemsCyan()).forEach(run=>{
-    const baseLine=run.map(x=>[x.base.lat,x.base.lon]);
-    const reachLine=run.map(x=>[x.reach.lat,x.reach.lon]);
-    L.polygon(baseLine.concat(reachLine.slice().reverse()),{stroke:false,fillColor:'#00b3ff',fillOpacity:.14,interactive:false}).addTo(bandLayer);
-    // シアン＝敷地が崖の上にある側。2026-10-08（B4）から起点は崖下端（崖の外側）で、崖の上の敷地へ向かって2H
-    L.polyline(baseLine,{color:'#8fd6ff',weight:2,interactive:false}).addTo(bandLayer).bindTooltip('崖上の敷地 崖下端ライン',{sticky:true});
-    L.polyline(reachLine,{color:'#00b3ff',weight:4,interactive:false}).addTo(bandLayer).bindTooltip('崖上の敷地 2H影響ライン（シアン・下端から2H）',{sticky:true});
-  });
-}
-function addSel(p,txt,color){
-  L.marker([p.lat,p.lon],{icon:L.divIcon({html:`<div style="width:13px;height:13px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 4px #000"></div>`,className:'dot-icon',iconSize:[13,13],iconAnchor:[6,6]}),zIndexOffset:1500}).addTo(selLayer)
-   .bindTooltip(txt,{permanent:true,direction:'top',offset:[0,-6]});
-}
-/* ====== 帯の断面が「検出に使った崖」をチャートへそのまま渡す ======
-   帯の断面は判定し直さず、帯が使った崖下端(foot)／Hの最高部(crest)をそのまま CLIFFS にする（同じ崖を2つの実装で求めると食い違う）。
-   ・生成直後の断面：strip.foot/crest（赤は strip 直下・シアンは strip.cyan 内）が検出に使ったサンプルそのもの
-   ・復元した断面（保存呼び出し・8要素の共有URL）：footLL/crestLL（座標）だけを持つ。断面を再サンプリングした点列の
-     最近傍サンプルへ吸着させ、foot/crest を strip に書き戻す（以後は生成直後と同じ扱い）
-   ・崖の座標を持たない断面（4要素の古い共有URL等）：runAuto()（その断面の全区間の自動判定） */
-// 表示中の断面(SAMPLES===st.samples)に対する帯の崖（赤→シアンの順）
-function bandCliffs(st){
-  return [['red',st],['cyan',st.cyan]].filter(([,o])=>o&&o.foot&&o.crest).map(([band,o])=>{
-    const foot=SAMPLES.indexOf(o.foot), crest=SAMPLES.indexOf(o.crest);
-    return {foot, crest, dir:crest>foot?1:-1, H:o.crest.elev-o.foot.elev, short:o.detStatus==='short', band, ext:o.ext};
-  });
-}
-// 帯の崖を下端の順に並べ、赤（敷地が崖の下）があれば赤を、無ければシアンを選ぶ
-function showBandCliffs(st){
-  CLIFFS=bandCliffs(st).sort((a,b)=>a.foot-b.foot);
-  selectCliff(Math.max(0, CLIFFS.findIndex(c=>c.band==='red')));
-}
-function resolveStripCliffSamples(st){
-  if(!st.samples||st.samples.length<2) return;
-  const n=st.samples.length;
-  const step=Math.abs(st.samples[n-1].dist-st.samples[0].dist)/(n-1)||0.5;
-  // 正規のURLなら吸着先は点間隔の半分＋座標の丸め(0.1m)以内。それを大きく超えて離れた座標（壊れたURL等）は採らず、
-  // 崖の座標なしとして従来の自動判定へ戻す
-  const maxGap=Math.max(1.5, step*2);
-  const nearest=ll=>{ let best=null,bd=Infinity; for(const s of st.samples){ const d=haversine(s,ll); if(d<bd){bd=d;best=s;} } return bd<=maxGap?best:null; };
-  [st, st.cyan].forEach(o=>{
-    if(!o || (o.foot&&o.crest) || !o.footLL || !o.crestLL) return;
-    const f=nearest(o.footLL), c=nearest(o.crestLL);
-    if(f && c && c.elev>f.elev){ o.foot=f; o.crest=c; }   // 崖下端より上端が高い時だけ（H>0）
-  });
-}
-async function showStripSection(i){
-  const st=BAND_STRIPS[i]; if(!st) return;
-  curStrip=i;
-  const seq=++sectionSeq;
-  chartZoom=false;
-  if(!st.samples){   // 共有モード等：その断面だけ標高を取得
-    showLoading('断面を取得中…');
-    const step=Math.max(0.5,parseFloat(document.getElementById('pStep').value)||0.5);
-    try{ st.samples=await sampleSectionLL(st.startLL,st.endLL,step,BAND_SAMPLING); }
-    catch(e){ alert(e.message); return; }
-    finally{ hideLoading(); }
-    if(seq!==sectionSeq) return;   // 取得待ちの間に別の断面へ切り替えられた（古い断面で新しい断面の表示を上書きしない）
-  }
-  if(!st.samples||st.samples.length<3) return;
-  SAMPLES=st.samples;
-  gapRatio=1-SAMPLES.length/SAMPLES.asked;
-  document.getElementById('section').classList.remove('hidden');
-  setTimeout(()=>map.invalidateSize(),60);
-  resolveStripCliffSamples(st);
-  const cliffs=bandCliffs(st), red=cliffs.find(c=>c.band==='red'), main=red||cliffs[0];
-  // 帯の崖を表示している時は、どちらの側（赤＝崖上側／シアン＝崖下側）の判定かを添える。
-  // 崖が土地の内側へ続いていたので断面を延ばして判定し直した断面は、その旨とHの変化も添える。
-  // 文言はチャートより先に書く（ヘッダーが折り返すと箱の高さが変わる）
-  const scNote = !main ? '' : (cliffs.length>1 ? '（帯の崖上側（赤）の判定を表示。崖下側（シアン）にも帯あり）'
-                                               : `（帯の${red?'崖上側（赤）':'崖下側（シアン）'}の判定を表示）`);
-  const ext=main&&main.ext;
-  const extNote = (ext && ext.adopted && ext.H1>ext.H0+0.05) ? `／土地の内側へ${ext.m.toFixed(0)}m延ばして判定（H ${ext.H0.toFixed(1)}→${ext.H1.toFixed(1)}m）` : '';
-  document.getElementById('secProg').textContent=`断面 #${i+1} ／ ${BAND_STRIPS.length}（←→キーで切替）${scNote}${extNote}`;
-  if(main) showBandCliffs(st);   // 帯が検出に使った崖をそのまま表示
-  else runAuto();                // 崖の座標を持たない断面（4要素の古い共有URL等）は全区間を自動判定
-  // 地図：選択断面のハイライト（敷地内）＋表示窓の始点/終点
-  selLayer.clearLayers();
-  const clip=clipToSite(st.startLL,st.endLL);
-  const hl=clip?[[clip[0].lat,clip[0].lon],[clip[1].lat,clip[1].lon]]:[[st.startLL.lat,st.startLL.lon],[st.endLL.lat,st.endLL.lon]];
-  // 2026-08-18 ヨコテン：白(#ffffff)は明るい下地(標準地図タイル等)で見えないバグと同じ機構のため
-  // 既存の「ハイライト用の黄」(#ffd166、flatRef基準点マーカー・距離計測ツールと同色)に変更
-  L.polyline(hl,{color:'#ffd166',weight:3,opacity:.95,interactive:false}).addTo(selLayer);
-  const win=chartWindow();
-  if(win){
-    const at=d=>{let n=SAMPLES[0],md=Infinity;SAMPLES.forEach(p=>{const dd=Math.abs(p.dist-d);if(dd<md){md=dd;n=p;}});return n;};
-    addSel(at(win[0]),'断面始点',COL.start); addSel(at(win[1]),'断面終点',COL.end);
-  }else{ addSel(SAMPLES[0],'断面始点',COL.start); addSel(SAMPLES[SAMPLES.length-1],'断面終点',COL.end); }
-}
-/* 帯の1本分の座標列（共有URLと自動保存のL/L2の1要素）の書式。書き手は bandLine()、読み手は parseBandLine() の
-   1組だけ（shareURL()・saveBandAuto()・buildSharedBand() はここを通る）。
-   8要素 [base.lat,base.lon, reach.lat,reach.lon, foot.lat,foot.lon, crest.lat,crest.lon]（小数6桁）。2026-10-08（B2）で4→8要素。
-   foot/crest＝帯が検出に使った崖下端／崖上端。showStripSection() が復元後のチャートに「帯の崖」をそのまま出すために使う。
-   foot/crest を持たない断面（4要素の旧URLから復元した断面）は4要素のまま書く。4要素の旧URLもそのまま読める。
-   base は B4 以降 foot と同じ点（崖下端）だが、B4 より前に発行した旧URLのシアンは base＝崖上端だったので別に持つ。
-   復元した断面を共有し直すときは、URLから読んだ座標(footLL/crestLL)を優先する（吸着した最近傍サンプルの座標を書くと、
-   受け渡しのたびに点間隔の半分ずつずれていく）。 */
-function bandLine(o){
-  const P=p=>[+p.lat.toFixed(6),+p.lon.toFixed(6)];
-  const foot=o.footLL||o.foot, crest=o.crestLL||o.crest;
-  const a=P(o.base).concat(P(o.reach));
-  return (foot&&crest) ? a.concat(P(foot),P(crest)) : a;
-}
-function parseBandLine(a){
-  const o={base:{lat:+a[0],lon:+a[1]}, reach:{lat:+a[2],lon:+a[3]}};
-  if(a.length>=8){ o.footLL={lat:+a[4],lon:+a[5]}; o.crestLL={lat:+a[6],lon:+a[7]}; }
-  return o;
-}
-/* 共有URLで渡された2Hラインをそのまま描画（再計算しない） */
-function buildSharedBand(){
-  if((!SHARED_STRIPS&&!SHARED_STRIPS2)||siteLatLngs.length<3) return false;
-  const cLat=siteLatLngs.reduce((s,p)=>s+p.lat,0)/siteLatLngs.length;
-  const cLon=siteLatLngs.reduce((s,p)=>s+p.lon,0)/siteLatLngs.length;
-  const mLat=111320,mLon=111320*Math.cos(rad(cLat));
-  const toEN=p=>({e:(p.lon-cLon)*mLon,n:(p.lat-cLat)*mLat});
-  const toLL=(e,n)=>({lat:cLat+n/mLat,lon:cLon+e/mLon});
-  const sEN0=siteLatLngs.map(toEN);
-  // 断面線が崖の座標(footLL/crestLL)まで届く長さを確保するための、baseから軸ax方向への射影の範囲[最小,最大]。
-  // 固定の25m/40mだと背の高い崖（水平に1.7H近く）の上端が線の外に出て、最近傍サンプルが線の端に吸着してしまう。
-  // 4要素のURL（座標なし）は[0,0]＝従来どおり。異常に遠い座標（壊れたURL等）は無視する
-  const spanOf=(ax,bEN,twoH,lls)=>{
-    let mn=0,mx=0; const lim=Math.max(150,3*twoH);
-    lls.forEach(ll=>{ if(!ll) return; const p=toEN(ll), s=(p.e-bEN.e)*ax.e+(p.n-bEN.n)*ax.n; if(Math.abs(s)<=lim){ mn=Math.min(mn,s); mx=Math.max(mx,s); } });
-    return [mn,mx];
-  };
-  BAND_STRIPS=(SHARED_STRIPS||[]).map(a=>{
-    const {base,reach,footLL,crestLL}=parseBandLine(a);
-    const bEN=toEN(base), rEN=toEN(reach);
-    let ue=rEN.e-bEN.e, un=rEN.n-bEN.n; const twoH=Math.hypot(ue,un)||1; ue/=twoH; un/=twoH;
-    const up={e:ue,n:un};   // 崖下端→敷地内（崖と反対）の向き。崖上端は逆側(-up)にある
-    // 敷地の最も奥まで届く長さを確保＝断面線が敷地を横断
-    let upMax=0; for(const pe of sEN0){const d=(pe.e-bEN.e)*up.e+(pe.n-bEN.n)*up.n; if(d>upMax)upMax=d;}
-    const [mn,mx]=spanOf(up,bEN,twoH,[footLL,crestLL]);
-    const Lup=Math.max(40,upMax+15,twoH+12,mx+12);   // 敷地内側。2H影響点も断面図に入るよう確保
-    const Ldn=Math.max(25,-mn+12);                    // 崖側。崖下端の少し先（8要素のURLは崖上端まで）
-    const startLL=toLL(bEN.e+up.e*Lup, bEN.n+up.n*Lup);
-    const endLL  =toLL(bEN.e-up.e*Ldn, bEN.n-up.n*Ldn);
-    return {base,reach,baseEN:bEN,up,twoH,startLL,endLL,samples:null,footLL,crestLL};
-  });
-  // 敷地が崖の上にある側（シアン）のライン：崖下端(base)→敷地内(reach)。断面線は崖の外側〜敷地内に張る
-  // （B4より前に発行した旧URLのシアンは base＝崖上端。そのまま読めるが、形は古いまま）
-  if(SHARED_STRIPS2){
-    SHARED_STRIPS2.forEach(a=>{
-      const {base,reach,footLL,crestLL}=parseBandLine(a);
-      const bEN=toEN(base), rEN=toEN(reach);
-      let ue=rEN.e-bEN.e, un=rEN.n-bEN.n; const twoH=Math.hypot(ue,un)||1; ue/=twoH; un/=twoH; // 敷地内方向
-      let inMax=0; for(const pe of sEN0){const d=(pe.e-bEN.e)*ue+(pe.n-bEN.n)*un; if(d>inMax)inMax=d;}
-      const [mn,mx]=spanOf({e:ue,n:un},bEN,twoH,[footLL,crestLL]);
-      const Lout=Math.max(40,twoH+15,-mn+12), Lin=Math.max(inMax+15,twoH+12,mx+12);
-      const startLL=toLL(bEN.e-ue*Lout, bEN.n-un*Lout); // 崖側(外)
-      const endLL  =toLL(bEN.e+ue*Lin,  bEN.n+un*Lin);  // 敷地内側
-      BAND_STRIPS.push({cyan:{base,reach,twoH,footLL,crestLL}, startLL, endLL, samples:null});
-    });
-  }
-  bandLayer.clearLayers(); selLayer.clearLayers();
-  drawBand();
-  drawCellsAndAreas(toEN,toLL,cLat,cLon);
-  BAND_DONE=true;
-  return true;
-}
-/* ====== 2H影響帯の自動保存・呼び出し（消込表#266 第1段階） ======
-   「1物件につき常に最新の1個を自動保存」。generateBand()が検出に成功して完了した時だけ、
-   帯の形（崖下端→2H到達点＋検出に使った崖下端・崖上端の座標。shareURL()のL/L2と同じ8要素の形式＝bandLine()）・向き・生成日時・
-   検出本数を物件別にlocalStorageへ書く。キーの作り方はflatPlanesKey()/refLineKey()と同じ
-   'kouteisa_<機能>_'+CURRENT_SITE パターンを踏襲（DESIGN.md §7の「本体とjoukan_20260822.htmlは
-   localStorageを共有する」制約により、削除・クリア処理は追加しない＝上書きのみ）。
-   復元は「共有URLから渡された2Hラインをそのまま描画する」既存の入口buildSharedBand()を、
-   URLの代わりにこの保存データで動かすだけ（SHARED_STRIPS/SHARED_STRIPS2を一時的に借用）。
-   名前付きの複数保存（測線パターンを比較したい、という本来の要望）は次段階。 */
-function bandAutoKey(){ return 'kouteisa_bandauto_'+CURRENT_SITE; }
-function saveBandAuto(){
-  const redOK=BAND_STRIPS.filter(s=>s.base), cyanOK=BAND_STRIPS.filter(s=>s.cyan);
-  if(redOK.length<2 && cyanOK.length<2) return;   // 検出不足（未成立の結果）は保存しない。shareURL()と同じ基準
-  const useRefLine=!!(REF_LINE.a && REF_LINE.b);
-  // 表示用の向きラベル。generateBand()自体はplaced(=ユーザーが地図で明示的に置いたか)を見ず
-  // POINTS.top/bottomの座標を無条件に方向ベクトルとして使う（!useRefLineの時）ため、ラベルも
-  // 同じ基準（placedを問わない）で常に方位を出す。ここをplaced判定にすると、初期値のまま
-  // 生成した時に方位が出ず'測線の向き'という無情報な文字列になる（実機検証で発見・修正）。
-  // bearingRad()はatan2の素の値（-180〜180°）を返すため、表示用に0〜359°の方位表記へ正規化する
-  const brngDeg=((Math.round(deg(bearingRad(POINTS.top,POINTS.bottom)))%360)+360)%360;
-  const dirLabel = useRefLine ? '基準線に直交' : `測線 方位${brngDeg}°`;
-  const L =  redOK.length>=2  ? redOK.map(s=>bandLine(s)) : [];          // 1要素の書式は bandLine()（8要素）
-  const L2 = cyanOK.length>=2 ? cyanOK.map(s=>bandLine(s.cyan)) : [];
-  // redCount/cyanCountはL/L2そのものの本数から取る（redOK.length等の生カウントだと、shareURL()と
-  // 同じ「孤立1件はそもそも保存しない」ゲートにより実際は0件保存なのに"1本"とラベルへ出る食い違いが
-  // 起きうる。実装時のレビューで発見・修正）。
-  const rec={ L, L2, dirLabel, savedAt:new Date().toISOString(), redCount:L.length, cyanCount:L2.length };
-  lsSet(bandAutoKey(), JSON.stringify(rec));
-}
-function bandAutoLabel(rec){
-  const d=new Date(rec.savedAt);
-  const ds=isNaN(d) ? '' : `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-  return `${ds} 生成・${rec.dirLabel}・崖上${rec.redCount||0}本/崖下${rec.cyanCount||0}本`;
-}
-/* 保存済みの帯を復元。呼び出し元（がけタブのボタン／平坦度タブのtoggleCliffOverlayOnFlat()）を
-   問わず同じ経路。成功時true・失敗時アラートを出してfalse（呼び出し側で二重アラートしなくて済む）。 */
-function loadBandAuto(){
-  let rec=null;
-  try{ rec=JSON.parse(localStorage.getItem(bandAutoKey())); }catch(e){}
-  if(!rec || ((!rec.L||!rec.L.length) && (!rec.L2||!rec.L2.length))){
-    alert('保存された2H影響帯がありません。先に「がけ」タブで「2H影響帯を生成」を実行してください。');
-    return false;
-  }
-  SHARED_STRIPS = (rec.L && rec.L.length) ? rec.L : null;
-  SHARED_STRIPS2 = (rec.L2 && rec.L2.length) ? rec.L2 : null;
-  const ok=buildSharedBand();
-  SHARED_STRIPS=null; SHARED_STRIPS2=null;   // 共有URL経路の変数を一時的に借用しただけなので使用後は戻す
-  if(!ok){ alert('保存済みの2H影響帯の復元に失敗しました（先に敷地を配置してください）。'); return false; }
-  const prog=document.getElementById('bandProg'); if(prog) prog.textContent=`保存済みの帯を復元：${bandAutoLabel(rec)}`;
-  const el=document.getElementById('bandResult');
-  if(el) el.innerHTML = `<b>💾 保存済みの2H影響帯を復元しました（${bandAutoLabel(rec)}）。</b><br>` + el.innerHTML;
-  return true;
-}
-
 /* ====== 平坦度判定（前面道路レベル=0基準） ====== */
 // 表示方式：'cutfill'=切土/盛土を分けて4段階＋土量（既定）／'legacy'=旧±20/50/80方式（絶対値のみ）
 // 常に新方式（切土/盛土）。旧方式(±20/50/80)の切替UIは廃止（2026-08-17・ユーザー指示「今後、新のみでいく」）。
@@ -4484,8 +3646,8 @@ function getCliff(){
 // 以前はdrawCliff()でチェックせず、選んだ2点が「がけ」の基準を満たさなくても常に2H影響ラインを描いていた
 // （文言は「該当しない可能性」なのに地図には赤い2H警告線、という食い違い。ユーザー実機で発覚）。
 // 2026-10-08（B3）：自動判定（u(x)法＝条例の定義。帯の判定を含む）で出した崖は、勾配(30度)を『崖下端を通る
-// 30度線を超える部分』として detectCore() が判定済み＝H>2m だけで該当とする。選んだ2点の平均勾配を生値で
-// 再判定すると、detectCore() が許す誤差（平滑化＋u/z の許容0.2m）の分だけ判定が食い違った
+// 30度線を超える部分』として CliffCore が判定済み＝H>2m だけで該当とする。選んだ2点の平均勾配を生値で
+// 再判定すると、CliffCore が許す誤差（平滑化＋u/z の許容0.2m）の分だけ判定が食い違った
 // （例：函南の断面17は dx=39.5m・H=22.8m で平均勾配30.0°→「非該当」。帯は崖として塗っているのに地図に2H線が出なかった）。
 // 手動指定（manual）は人が2点を選ぶので従来どおり H と2点間の平均勾配の両方で見る。
 function isCliffPair(c, ang){
@@ -4516,9 +3678,10 @@ function drawCliff(){
   makeDot(cliffLayer,[c.bottom.lat,c.bottom.lon],COL.bottom,false);
   makeLabel(cliffLayer,L.latLng(c.top.lat,c.top.lon),`崖上端 ${c.top.elev.toFixed(1)}m`,COL.top,true);
   const bottomLabel = isCliff ? `崖下端 ${c.bottom.elev.toFixed(1)}m` : `下端 ${c.bottom.elev.toFixed(1)}m（がけ非該当・勾配${ang.toFixed(1)}°）`;
-  makeLabel(cliffLayer,L.latLng(c.bottom.lat,c.bottom.lon),bottomLabel,isCliff?COL.bottom:'#6b7d8f',true);
-  if(!isCliff) return;   // 基準を満たさない選択区間には2H影響ラインを出さない
-  drawTwoHOnMap(cliffLayer, c, twoHBoth(c), emphasizedTwoHSide(), true);   // 崖下端から崖下側・崖上側の2H（B1）
+  makeLabel(cliffLayer,L.latLng(c.bottom.lat,c.bottom.lon),bottomLabel,isCliff?COL.bottom:'#6b7d8f',true,undefined,[-30,30]);
+  // 基準を満たさない選択区間には2H影響ラインを出さない
+  if(isCliff) drawTwoHOnMap(cliffLayer, c, twoHBoth(c), emphasizedTwoHSide(), true);   // 崖下端から崖下側・崖上側の2H（B1）
+  declutterMapLabels();
 }
 // 崖下端から崖下側・崖上側の2H到達点を地図レイヤーへ描く（drawCliff＝プレビュー／confirmCliff＝確定 の共通部品）。
 // emph＝強調する側（emphasizedTwoHSide()。帯の断面なら敷地のある側）。強調する側は太い点線＋大きな点、反対側は細く淡く。null なら両側同じ強さ。
@@ -4537,8 +3700,8 @@ function drawTwoHOnMap(layer, c, both, emph, withLabel, other){
       : {color:'#ff3b6b',weight:2,dashArray:'4,6',opacity:.5}).addTo(layer);
     L.circleMarker([p.lat,p.lon],{radius:strong?(withLabel?7:6):4,color:'#fff',weight:2,fillColor:'#ff3b6b',fillOpacity:strong?1:.45,
                                   twoHSide:side,twoHStrong:strong}).addTo(layer);
-    if(withLabel) makeLabel(layer,L.latLng(p.lat,p.lon), strong?`⚠ 2H影響ライン到達点（${name}・要対策範囲端）2H=${both.twoH.toFixed(1)}m`:`2H到達点（${name}）2H=${both.twoH.toFixed(1)}m`,
-                            strong?'#ff3b6b':'#8a5666', true, '#fff');
+    if(withLabel) makeLabel(layer,L.latLng(p.lat,p.lon), `2H ${both.twoH.toFixed(1)}m（${name}）`,
+                            strong?'#ff3b6b':'#8a5666', true, '#fff', side==='down'?[-30,-30]:[30,30]);
   });
 }
 
@@ -4655,9 +3818,9 @@ function buildSummary(){
     body=lines.join('\n');
   }
   document.getElementById('summary').value=
-`【国土地理院DEM・標高APIによる一次スクリーニング】
+`【国土地理院DEMによる一次スクリーニング】
 取得日: ${new Date().toLocaleDateString('ja-JP')}
-使用データ: 国土地理院 標高API / 地理院タイル
+使用データ: 国土地理院 標高タイル（DEM） / 地理院タイル
 判定方式: 静岡県建築基準条例第10条に準拠（崖下端を通る30度勾配線を超える部分の最高部までをH）
 確定した崖線: ${confirmedCliffs.length} 本
 
@@ -4700,63 +3863,6 @@ let chartClickMode='point';   // 断面図チャートの1クリックの意味�
 let pointPick=null;           // chartClickMode==='point'で選んだ1点 {dist,elev,lat,lon}。picks/cliffModeとは独立＝崖判定に一切影響しない
 function niceStep(x){const p=Math.pow(10,Math.floor(Math.log10(x||1)));const f=(x||1)/p;return (f<1.5?1:f<3.5?2:f<7.5?5:10)*p;}
 
-/* ====== 30度基準線による崖の自動判定 ====== */
-function smoothSeries(z,win){
-  const r=[],h=Math.floor(win/2);
-  for(let i=0;i<z.length;i++){let s=0,c=0;for(let j=i-h;j<=i+h;j++){if(j>=0&&j<z.length){s+=z[j];c++;}}r.push(s/c);}
-  return r;
-}
-/* 帯の片側の崖検出（detectStripCliff）だけが使う。断面図の崖は js/cliff-core.js（全崖・両向き）。
-   崖下端=u(x)の有効局所最小、崖上端=その先の有効局所最大、H=一体区間の最高部−下端 */
-function detectCore(samples){
-  const n=samples.length;
-  if(n<5) return {status:'few'};
-  const thA=parseFloat(document.getElementById('pAng').value)||30;
-  const thH=parseFloat(document.getElementById('pH').value)||2;
-  const winM=Math.max(0.5,parseFloat(document.getElementById('pWin').value)||2);
-  const m=Math.tan(rad(thA));
-  const step=(samples[n-1].dist-samples[0].dist)/(n-1)||0.5;
-  const zS=smoothSeries(samples.map(p=>p.elev), Math.max(1,Math.round(winM/step))*2+1);
-  const lowAtStart = zS[0] <= zS[n-1];
-  const order = lowAtStart ? [...Array(n).keys()] : [...Array(n).keys()].reverse();
-  const dref = samples[order[0]].dist;
-  const P = order.map(si=>{const x=Math.abs(samples[si].dist-dref), z=zS[si]; return {si,x,z,u:z-m*x};});
-  const N=P.length;
-  const epsU=0.20, epsZ=0.20, minRun=1.0, lmWinM=2.0, mergeGap=1.0;
-  const win=(k,wm)=>{let a=k,b=k;while(a>0&&P[k].x-P[a-1].x<wm)a--;while(b<N-1&&P[b+1].x-P[k].x<wm)b++;return[a,b];};
-  let best=null;   // 最初の崖で確定せず、支配的な（最大Hの）がけを採用する
-  for(let k=0;k<N-1;k++){
-    // 条件A：u の局所最小
-    const [a,b]=win(k,lmWinM);
-    let isMin=true; for(let j=a;j<=b;j++){ if(P[j].u<P[k].u-epsU){isMin=false;break;} }
-    if(!isMin) continue;
-    // 条件B：以降で u が有意に上昇
-    let maxUaft=-Infinity; for(let j=k+1;j<N;j++) if(P[j].u>maxUaft)maxUaft=P[j].u;
-    if(maxUaft-P[k].u<epsU) continue;
-    // 条件C-F：30度線超過(excess=u-u_k>=-epsZ)の連続区間、ベンチはmerge
-    let j=k+1, qz=P[k].z, qi=k, endIdx=k;
-    while(j<N){
-      const ex=P[j].u-P[k].u;
-      if(ex>=-epsZ){ if(P[j].z>qz){qz=P[j].z;qi=j;} endIdx=j; j++; }
-      else{
-        let mm=j+1, rec=false;
-        while(mm<N && P[mm].x-P[j].x<=mergeGap){ if(P[mm].u-P[k].u>=-epsZ){rec=true;break;} mm++; }
-        if(rec) j=mm; else break;
-      }
-    }
-    const H=qz-P[k].z, runLen=P[qi].x-P[k].x;
-    if(H>thH && runLen>=minRun){
-      // 崖上端 U = [k..endIdx] での u 局所最大（＝法肩、ベンチ吸収）
-      let uMax=-Infinity, ui=k;
-      for(let t=k;t<=endIdx;t++) if(P[t].u>uMax){uMax=P[t].u;ui=t;}
-      const steepToEnd=(qi>=N-2)||(endIdx>=N-2);
-      const cand={status:steepToEnd?'short':'ok', P, m, baseK:k, topK:ui, qK:qi, endK:endIdx, H, lowAtStart};
-      if(!best || H>best.H) best=cand;   // より高いがけを優先
-    }
-  }
-  if(best) return best;
-  return {status:'none', P, m, lowAtStart};
-}
 function sampleToPick(s){return {dist:s.dist,elev:s.elev,lat:s.lat,lon:s.lon};}
 /* ====== 表示中の断面の崖（全部）と選択 ====== */
 // この断面の崖の形（getCliff() と同じ {bottom,top,H}）
@@ -4791,8 +3897,7 @@ function autoModeText(long){ return (autoDet&&autoDet.fromBand) ? '帯の判定'
 // 「自動判定に戻す」ボタンと、判定パラメータを変えた時の入口。帯の断面で帯の崖があればそれへ、無ければ判定し直す。
 // 帯の断面で runAuto() を直接呼ぶと帯と別の崖を拾うので、自動判定の入口はここへ寄せる。
 function resetToAuto(){
-  const st = curStrip>=0 ? BAND_STRIPS[curStrip] : null;
-  if(st && st.samples===SAMPLES && bandCliffs(st).length) showBandCliffs(st); else runAuto();
+  if(BAND && SAMPLES===bandSamples && BAND.lines[bandLineNo].row.cliffs.length) showBandCliffs(); else runAuto();
 }
 function elevAtDist(dist){
   let near=SAMPLES[0],md=Infinity;
@@ -4987,7 +4092,7 @@ function twoHDir(c){ return bearingRad(c.bottom,c.top)+Math.PI; }
    以前は twoHSign()（稜線→下端の延長＝崖から離れる崖下側）の1点だけを『2H点』として描いていたので、敷地が崖の上にある物件
    （函南＝帯はシアン）では帯と逆側へ描かれ、測線の外（画面外）へ出ていた（函南 35/35断面）。向きの符号に『敷地は下端の側にある』と
    暗黙に仮定していた＝docs/BUGLOG.md 🔴要対策「向き・符号」の4件目。
-   → 両側の点を常に求め、どちらを強調するかだけを土地側の情報（帯の色＝generateBand() が土地の縁側の情報で決めたもの）で決める。
+   → 両側の点を常に求め、どちらを強調するかだけを土地側の情報（帯の計算で2H範囲が土地に掛かった側）で決める。
    符号を推定しない。twoHSign()/twoHDir() は down（崖下側）の実装として残る。2H点を求める経路（断面図・地図プレビュー・確定・サマリ・
    チャート窓）は必ず twoHBoth() を通る（片側だけの2H点を新しく作る経路は静的検査が落とす）。 */
 const TWOH_SIDES=[['down','崖下側'],['up','崖上側']];   // 2H点の両側の宣言表。描画・確定・サマリはこの表から回す（側を足す・減らす時はここだけ）
@@ -5002,12 +4107,11 @@ function twoHBoth(c, mul){
   return {twoH, down:{dist:c.bottom.dist+sDown*twoH, lat:dn.lat, lon:dn.lon},
                 up:{dist:c.bottom.dist-sDown*twoH, lat:up.lat, lon:up.lon}};
 }
-// 帯が検出に使った崖を見せていて、それを選んでいる時だけ、帯が2Hを描いた側（＝敷地のある側）を返す:
-// 赤（敷地が崖の下）＝'down'／シアン（敷地が崖の上）＝'up'。それ以外（測線の断面・手動指定）は null＝両側を同じ強さで描く。
-// 帯の色は generateBand() が決めたもの＝ここで向きを推定し直さない。
+// 帯の断面の崖を選んでいる時、2H範囲が土地に掛かる側を返す（'down'=崖下側／'up'=崖上側）。両側に掛かる・測線の断面・
+// 手動指定は null＝両側を同じ強さで描く。側は帯の計算が決めたもの（c.side）＝ここで向きを推定し直さない。
 function emphasizedTwoHSide(){
   const c=CLIFFS[selCliff];
-  return (cliffMode==='auto' && c && c.band) ? (c.band==='red'?'down':'up') : null;
+  return (cliffMode==='auto' && c && c.band) ? c.side : null;
 }
 // 断面線が土地（敷地と隣接筆）の外周と交わる距離・土地の中にある端
 function landDistsOnLine(){
@@ -5018,14 +4122,14 @@ function landDistsOnLine(){
 }
 // 表示する距離の範囲。null＝全長。
 //  ・拡大中: 選択中の崖と、その2H点（両側）
-//  ・帯の断面: 土地と、帯の崖と、その2H点
+//  ・帯の断面: 土地と、土地に2Hが掛かる崖（と選択中の崖）と、その2H点
 //  ・測線の断面: 常に全長
 function chartWindow(){
   if(SAMPLES.length<2) return null;
-  const st=curStrip>=0?BAND_STRIPS[curStrip]:null, isBand=!!st && st.samples===SAMPLES;
+  const isBand=!!BAND && SAMPLES===bandSamples;
   const zoomTo=chartZoom ? (getCliff() || (CLIFFS[selCliff] && cliffShape(CLIFFS[selCliff]))) : null;   // 手動で指定した2点があればそれ
   if(!zoomTo && !isBand) return null;
-  const shapes=zoomTo ? [zoomTo] : CLIFFS.map(cliffShape);
+  const shapes=zoomTo ? [zoomTo] : CLIFFS.filter((c,i)=>c.rel || i===selCliff).map(cliffShape);
   const ds=zoomTo ? [] : landDistsOnLine();
   shapes.forEach(c=>{ const b=twoHBoth(c); ds.push(c.bottom.dist, c.top.dist, b.down.dist, b.up.dist); });
   if(!ds.length) return null;
@@ -5281,85 +4385,16 @@ document.getElementById('chart').addEventListener('click',ev=>{
   renderSection();
 });
 
-/* ====== 共有URL ====== */
-function shareURL(){
-  const redOK=BAND_STRIPS.filter(s=>s.base);
-  const cyanOK=BAND_STRIPS.filter(s=>s.cyan);
-  if(redOK.length<2 && cyanOK.length<2){
-    // 2H影響帯（帯）が未検出でも、測線1本（「2. 断面図を作成」まで済んだ段階）なら単一断面として
-    // 共有する。腱さんが崖上端・崖下端の2点をクリックして断面図を作っただけの段階でも、その測線を
-    // URLで共有したいという要望（消込表#192）。全体（2H影響帯）共有の条件・処理には一切手を
-    // 加えず、単一断面用の別経路をここに追加するだけ。
-    if(POINTS.top.placed && POINTS.bottom.placed && SAMPLES.length>=2){
-      const v=id=>document.getElementById(id).value;
-      const st={
-        site:CURRENT_SITE,
-        s:[+siteAdj.lat.toFixed(7),+siteAdj.lon.toFixed(7),+siteAdj.rot.toFixed(2),+siteAdj.scale.toFixed(4)],
-        a:[+POINTS.top.lat.toFixed(7),+POINTS.top.lon.toFixed(7)],
-        b:[+POINTS.bottom.lat.toFixed(7),+POINTS.bottom.lon.toFixed(7)],
-        p:[v('pH'),v('pAng'),v('pMul'),v('pWin'),v('pExcl'),v('p10'),v('pStep')],
-        single:1,   // 2H影響帯を含まない、測線1本だけの共有であることの印（applyShared()が読む）
-        g:1
-      };
-      const url=location.origin+location.pathname+'#d='+encodeURIComponent(JSON.stringify(st));
-      navigator.clipboard.writeText(url).then(()=>{
-        const r=document.getElementById('bandResult'); r.style.display='block';
-        r.innerHTML='<b>単一断面の共有URLをコピーしました（2H影響帯は未生成）。</b><br>受け取った人が開くと、この測線1本の平面図と断面図（崖の自動判定結果）が閲覧モードで表示されます。<br><span class="src" style="word-break:break-all">'+url+'</span>'+r.innerHTML;
-      }).catch(()=>prompt('共有URL（コピーしてください）',url));
-      return;
-    }
-    alert('先に「2H影響帯を生成」してから共有URLを発行してください。');
-    return;
-  }
-  const v=id=>document.getElementById(id).value;
-  const st={
-    site:CURRENT_SITE,
-    s:[+siteAdj.lat.toFixed(7),+siteAdj.lon.toFixed(7),+siteAdj.rot.toFixed(2),+siteAdj.scale.toFixed(4)],
-    p:[v('pH'),v('pAng'),v('pMul'),v('pWin'),v('pExcl'),v('p10'),v('pStep')],
-    // 計算済みの2Hライン（崖下端→2H到達点＋検出に使った崖下端・崖上端。1要素の書式は bandLine()＝8要素）をそのまま埋め込む＝受け手は再計算不要
-    L:redOK.length>=2 ? redOK.map(s=>bandLine(s)) : [],
-    g:1
-  };
-  if(cyanOK.length>=2) st.L2=cyanOK.map(s=>bandLine(s.cyan));
-  const url=location.origin+location.pathname+'#d='+encodeURIComponent(JSON.stringify(st));
-  navigator.clipboard.writeText(url).then(()=>{
-    const r=document.getElementById('bandResult'); r.style.display='block';
-    r.innerHTML='<b>共有URLをコピーしました（2Hライン込み）。</b><br>受け取った人が開くと、計算済みの2H影響ラインがそのまま表示されます。<br><span class="src" style="word-break:break-all">'+url+'</span>'+r.innerHTML;
-  }).catch(()=>prompt('共有URL（コピーしてください）',url));
-}
-// 共有URLの中身で開く。判定パラメータと帯の座標を入れてから、物件の有効化（activateSite）に配置と測点を渡す
+/* ====== 共有URL（作る側は js/cliff-band.js の shareURL()） ====== */
+// 共有URLの中身で開く。判定パラメータを入れてから、物件の有効化（activateSite）に配置と測点を渡す
 function applyShared(st){
-  if(st.p){ ['pH','pAng','pMul','pWin','pExcl','p10','pStep'].forEach((id,k)=>{ if(st.p[k]!=null&&st.p[k]!=='') document.getElementById(id).value=st.p[k]; }); }
-  if(st.L) SHARED_STRIPS=st.L;
-  if(st.L2) SHARED_STRIPS2=st.L2;
-  // single:1＝2H影響帯を含まない、測線1本だけの共有（shareURL()参照）。末尾の初期化がgenerateSection()だけを実行する
+  setBandParams(st.p);
+  // single:1＝2H影響帯を含まない、測線1本だけの共有。末尾の初期化がgenerateSection()だけを実行する
   SHARED_SINGLE_SECTION=!!st.single;
   activateSite(SITES[st.site] ? st.site : CURRENT_SITE, {first:true, shared:st});
+  // 隣接筆(D/E)の配置は帯の計算に効くので、共有した側の値で上書きする（閲覧モードなので保存されない）
+  if(st.de){ Object.assign(deRegionAdj, st.de); drawSite(); }
 }
-function selectRepresentative(){
-  const okIdx=BAND_STRIPS.map((s,i)=>s.none?-1:i).filter(i=>i>=0);
-  if(okIdx.length) showStripSection(okIdx[Math.floor(okIdx.length/2)]);
-}
-function fitToBand(){
-  const pts=siteLatLngs.map(p=>[p.lat,p.lon]);
-  // 2026-08-21（項目2）：D/Eの外周点も含める。2Hラインがreach点より内側で収まりD/Eの遠い角が
-  // ビューから外れるケースの保険（軽微・低リスクな1行追加。D/Eを持たない物件は空配列で無害）。
-  // 2026-08-22：deTerrainPolys()を使う（がけ判定の物理的な広がりの話。同上のデグレード修正と同じ理由）。
-  deTerrainPolys().forEach(d=>d.latlngs.forEach(p=>pts.push([p.lat,p.lon])));
-  BAND_STRIPS.forEach(s=>{ if(s.reach) pts.push([s.reach.lat,s.reach.lon]); if(s.cyan&&s.cyan.reach) pts.push([s.cyan.reach.lat,s.cyan.reach.lon]); });
-  if(pts.length>1) map.fitBounds(pts,{padding:[40,40]});
-}
-
-/* ←→キーで断面を切替 */
-document.addEventListener('keydown',e=>{
-  if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight') return;
-  const okIdx=BAND_STRIPS.map((s,i)=>s.none?-1:i).filter(i=>i>=0);
-  if(!okIdx.length) return;
-  let pos=okIdx.indexOf(curStrip); if(pos<0) pos=0;
-  pos=Math.max(0,Math.min(okIdx.length-1, pos+(e.key==='ArrowRight'?1:-1)));
-  showStripSection(okIdx[pos]); e.preventDefault();
-});
-
 /* ====== モバイル案内：実URLを表示・コピー（ハードコードしない） ====== */
 (function(){
   const u=document.getElementById('mbUrl'); if(u) u.textContent=location.href;
@@ -5383,12 +4418,9 @@ if(VIEW){
     // 単一断面（測線1本）の共有：2H影響帯は無いので、断面図の生成だけを行う（既存のgenerateSection()
     // をそのまま呼ぶ。新しい断面生成ロジックは書かない）。POINTS.top/bottomはapplyShared()で復元済み。
     setTimeout(async()=>{ await generateSection(); map.panTo([POINTS.top.lat,POINTS.top.lon]); },700);
-  } else if(SHARED_STRIPS && buildSharedBand()){
-    // 計算済みの2Hラインをそのまま表示（再計算なし）→ 代表断面を選択
-    selectRepresentative(); fitToBand();
   } else {
-    // 旧リンク等：再計算（ローディング表示）
-    setTimeout(async()=>{ await generateBand(); selectRepresentative(); fitToBand(); },700);
+    // 帯の共有：同じ条件で計算し直して、開いていた断面を出す（旧版の L/L2 のURLも openSharedBand() が扱う）
+    setTimeout(()=>openSharedBand(SHARED),300);
   }
 }
 </script>
