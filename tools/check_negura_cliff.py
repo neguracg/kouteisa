@@ -14,15 +14,17 @@
         labels   受入7  崖高ラベルの色と大きさ、チャートと地図の文字の重なり0（--viewport）
         chart    縦倍率の表示・横軸の左右・縦横1:1（旧 check_section_display.py から移した項目）
         flat     受入8  平坦度の結果が基準の版（--base-rev）と同じ
-        share    受入9  共有URL v2 の往復・旧URL・閲覧モードで localStorage 不変
+        share    受入9  共有URL v2 の往復（生成後に条件を変えて共有した時も）・旧URL・閲覧モードで localStorage 不変
+        match    共有URLの送信時の結果と違えば閲覧モードの案内に警告・同じなら『送信時と同じ結果』
         switch   受入10 6物件を行き来して前の物件の状態が残らない・コンソールエラー0
         overlay  向き指定の帯の警告（地図の札・画像）・平坦度タブの重ね表示は常に全方位で断面線なし
         save     帯を残した測線・保存と呼び出し・CSV・画像
+        oldsave  旧版の保存（L/L2）が残ったブラウザで、呼び出し・平坦度への重ね表示（--site）
 
 値は国土地理院の実データ（標高タイル。基準の版の平坦度は標高API）。Python の playwright と Chrome が要る。
 1件でも落ちたら exit 1。"""
-import argparse, concurrent.futures as cf, contextlib, io, json, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, time
-from urllib.parse import quote
+import argparse, concurrent.futures as cf, contextlib, hashlib, io, json, math, os, re, shutil, socket, subprocess, sys, tarfile, tempfile, time
+from urllib.parse import quote, unquote
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -168,7 +170,20 @@ JS_MAP_OVERLAP = """(()=>{ const r=[...document.querySelectorAll('#map .maplbl, 
 
 
 # ---------------------------------------------------------------- 受入1
+def check_js_versions(root):
+    """?v は js の中身の印（改行をLFにした SHA-1 の先頭8字）。中身を変えて ?v が古いままだと、ブラウザに残った古い js と混ざる。"""
+    html = open(os.path.join(root, "index.html"), encoding="utf-8").read()
+    used = dict(re.findall(r'<script src="js/([^"?]+)\?v=([^"]*)"', html))
+    want = {n: hashlib.sha1(open(os.path.join(root, "js", n), "rb").read().replace(b"\r\n", b"\n")).hexdigest()[:8]
+            for n in sorted(os.listdir(os.path.join(root, "js"))) if n.endswith(".js")}
+    wrong = {n: f"?v={used.get(n)} → {v}" for n, v in want.items() if used.get(n) != v}
+    check("index.html の js の ?v が js の中身と合っている", not wrong, wrong or "")
+
+
 def part_open(app, args):
+    with attempt("js の ?v"):
+        check_js_versions(args.root)
+
     def clicks_work(pg, label):
         with attempt(f"{label}: 2クリック→断面図"):
             two_clicks_section(pg)
@@ -510,6 +525,26 @@ JS_STATE = """()=>({mode:BAND&&BAND.mode, usable:BAND&&Math.round(BAND.areas.usa
 JS_DUMP = "JSON.stringify(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)]))"
 
 
+def view(app, url, ready):
+    """url を別のページ（閲覧モード）で開き、状態と受け手に見える文字を読んで、ひと通り操作して閉じる。"""
+    q = app.new_page()
+    try:
+        q.goto(url, wait_until="load")
+        q.wait_for_function(ready, timeout=30000)
+        q.wait_for_timeout(500)
+        r = q.evaluate(JS_STATE)
+        r["view"] = q.evaluate("VIEW")
+        # 受け手に実際に見える文字（隠れた欄は入らない）
+        r["banner"] = q.locator("#viewBanner").inner_text()
+        q.keyboard.press("ArrowRight"); q.wait_for_timeout(200)
+        if q.locator(".cliff-list button").count():
+            q.locator(".cliff-list button").first.click()
+        q.locator("#chartEqBtn").click(); q.locator("#chartFullBtn").click(); q.wait_for_timeout(200)
+        return r
+    finally:
+        q.close()
+
+
 def part_share(app, args):
     app.ctx.grant_permissions(["clipboard-read", "clipboard-write"])
     pg = app.open({"kouteisa_current_site": "negura"})
@@ -524,6 +559,14 @@ def part_share(app, args):
             pg.locator('button[onclick="shareURL()"]').click(); pg.wait_for_timeout(600)
             urls[label] = (pg.evaluate("navigator.clipboard.readText()"), sent)
             pg.evaluate("clearBand()")
+        # 帯を作った後で判定の設定や敷地の向きを触ってから共有しても、相手には送り手が見ていた帯が出る
+        make_band(pg)
+        pg.evaluate("document.getElementById('pMul').value='1.5'; rotateSite(10)")
+        pg.evaluate("showStripSection(BAND.lines.map((l,i)=>l.src?i:-1).filter(i=>i>=0)[3])"); pg.wait_for_timeout(300)
+        sent = pg.evaluate(JS_STATE)
+        pg.locator('button[onclick="shareURL()"]').click(); pg.wait_for_timeout(600)
+        urls["v2 生成後に条件を変えて共有"] = (pg.evaluate("navigator.clipboard.readText()"), sent)
+        pg.evaluate("clearBand()")
     pg.evaluate("s=>{ for(const k in s) localStorage.setItem(k,s[k]); }",
                 {"kouteisa_current_site": "hirai", "kouteisa_tool": "flat",
                  "kouteisa_site_adjust_negura": json.dumps({"lat": 35.1, "lon": 139.0, "rot": 5, "scale": 0.9}),
@@ -531,27 +574,13 @@ def part_share(app, args):
                  "kouteisa_bandauto_negura": '{"marker":1}', "kouteisa_refline_hirai": json.dumps({"a": {"lat": 35.0939, "lon": 138.9677}, "b": {"lat": 35.0942, "lon": 138.968}})})
     before = pg.evaluate(JS_DUMP)
 
-    def view(url, ready):
-        q = app.new_page()
-        try:
-            q.goto(url, wait_until="load")
-            q.wait_for_function(ready, timeout=30000)
-            q.wait_for_timeout(500)
-            r = q.evaluate(JS_STATE)
-            r["view"] = q.evaluate("VIEW")
-            q.keyboard.press("ArrowRight"); q.wait_for_timeout(200)
-            if q.locator(".cliff-list button").count():
-                q.locator(".cliff-list button").first.click()
-            q.locator("#chartEqBtn").click(); q.locator("#chartFullBtn").click(); q.wait_for_timeout(200)
-            return r
-        finally:
-            q.close()
-
     for label, (url, sent) in urls.items():
         with attempt(label):
-            got = view(url, "BAND!==null && SAMPLES.length>0")
+            got = view(app, url, "BAND!==null && SAMPLES.length>0")
             same = all(got[k] == sent[k] for k in ("mode", "usable", "line", "n", "H", "foot"))
             check(f"{label}: 往復で使用可と開いている断面が一致", same, f"使用可 {sent['usable']}→{got['usable']}㎡・断面 #{sent['line']}→#{got['line']}・URL {len(url)}字")
+            check(f"{label}: 送信時の結果と同じなら案内に『送信時と同じ結果』だけを出す",
+                  "送信時と同じ結果" in got["banner"] and "⚠ 送信時" not in got["banner"], got["banner"][-60:])
     s = [35.0939428, 138.9677039, 0, 1]
     p = ["2", "30", "2", "2", "5", "10", "0.5"]
     four = [[35.0942 + i * 9e-6, 138.9673 + i * 9e-6, 35.09415 + i * 9e-6, 138.96737 + i * 9e-6] for i in range(5)]
@@ -562,11 +591,40 @@ def part_share(app, args):
             st = {"site": "hirai", "s": s, "p": p, "g": 1, **body}
             url = app.base + "#d=" + quote(json.dumps(st, separators=(",", ":")))
             single = "single" in label
-            got = view(url, "SAMPLES.length>0" if single else "BAND!==null && SAMPLES.length>0")
-            ok = got["view"] and got["n"] > 0 and (single or (got["mode"] == "line" and "旧版のURL" in got["note"]))
+            got = view(app, url, "SAMPLES.length>0" if single else "BAND!==null && SAMPLES.length>0")
+            ok = got["view"] and got["n"] > 0 and (single or (got["mode"] == "line" and "旧版のURL" in got["banner"]))
             check(f"{label}: 開ける", ok, f"mode={got['mode']}・使用可 {got['usable']}・{got['n']}点")
     check("閲覧モードで開いて操作した前後で localStorage が1文字も変わらない", pg.evaluate(JS_DUMP) == before)
 
+
+def part_match(app, args):
+    """送信時の結果の数字と、開いた側の計算の照合。"""
+    app.ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    with attempt("URLの数字の照合"):
+        pg = app.open({"kouteisa_current_site": "negura"})
+        make_band(pg)
+        pg.locator('button[onclick="shareURL()"]').click(); pg.wait_for_timeout(600)
+        url = pg.evaluate("navigator.clipboard.readText()")
+        base, frag = url.split("#d=")
+        st = json.loads(unquote(frag))
+        usable, need, day = st["res"]
+        date = f"{day // 10000}/{day // 100 % 100}/{day % 100}"
+        land = usable + need
+        def opened(res):
+            body = {k: v for k, v in st.items() if k != "res"}
+            if res is not None:
+                body["res"] = res
+            return view(app, base + "#d=" + quote(json.dumps(body, separators=(",", ":"))), "BAND!==null && SAMPLES.length>0")
+        wrong = usable + math.ceil(land * 0.02)
+        got = opened([wrong, need, day])
+        check("使用可の数字を書き換えたURLは案内に警告（送信時の日付・㎡と今の㎡）を出す",
+              f"⚠ 送信時（{date}）は使用可{wrong}㎡、今の計算では{usable}㎡" in got["banner"] and "送信時と同じ結果" not in got["banner"], got["banner"][-90:])
+        got = opened([usable, need + math.ceil(land * 0.02), day])
+        check("要対策の数字だけが違っても警告を出す", "⚠ 送信時" in got["banner"], got["banner"][-90:])
+        got = opened([usable + math.floor(land * 0.005), need, day])
+        check("土地面積の1%以内の違いは警告しない", "送信時と同じ結果" in got["banner"] and "⚠ 送信時" not in got["banner"], got["banner"][-60:])
+        got = opened(None)
+        check("数字を持たない v2 URL は何も足さずに開く", "送信時" not in got["banner"], got["banner"][-60:])
 
 # ---------------------------------------------------------------- 受入10
 JS_LEFT = """()=>({n:SAMPLES.length, cliffs:CLIFFS.length, band:!!BAND, placed:POINTS.top.placed||POINTS.bottom.placed,
@@ -668,10 +726,41 @@ def part_save(app, args):
         check("画像が書き出せる", os.path.getsize(d.value.path()) > 50000, f"{os.path.getsize(d.value.path())}バイト")
 
 
+def part_oldsave(app, args):
+    """旧版（L/L2 の座標列）の保存が残ったブラウザで、呼び出しと平坦度への重ね表示が動く。"""
+    site = args.site or "negura"
+    line = [35.0942, 138.9673, 35.09415, 138.96737] * 2
+    old = json.dumps({"L": [line, line], "L2": [], "dirLabel": "測線 方位0°", "savedAt": "2026-10-01T00:00:00.000Z", "redCount": 2, "cyanCount": 0})
+    key = f"kouteisa_bandauto_{site}"
+    storage = {"kouteisa_current_site": site, key: old}
+    stored = f"localStorage.getItem('{key}')"
+    recalled = None
+    with attempt(f"{site}: 呼び出し"):
+        pg = app.open(storage)
+        pg.locator("#bandLoadBtn").click(); wait_band(pg)
+        recalled = pg.evaluate("Math.round(BAND.areas.usable)")
+        check(f"{site}: 旧形式の保存を呼び出すと全方位で作り直して知らせる",
+              pg.evaluate("BAND.mode==='all' && map.hasLayer(bandLayer)") and recalled > 0
+              and "旧形式の保存" in pg.locator("#bandResult").inner_text() and not app.dialogs, app.dialogs[:1] or f"使用可 {recalled}㎡")
+    with attempt(f"{site}: 平坦度への重ね表示"):
+        pg = app.open(storage)
+        pg.locator("#tabFlat").click(); pg.wait_for_timeout(300)
+        pg.locator("#cliffOverlayBtn").click(); wait_band(pg)
+        r = pg.evaluate(JS_OVERLAY)
+        check(f"{site}: 旧形式の保存が残っていても平坦度タブに全方位の帯を重ねられる",
+              r["mode"] == "all" and r["usable"] == recalled and r["shown"] and r["on"] and not r["lines"] and not app.dialogs, r)
+        check(f"{site}: 重ね表示は保存を書き換えない", pg.evaluate(stored) == old)
+        pg.locator("#tabCliff").click(); pg.wait_for_timeout(300)
+        pg.locator("#bandLoadBtn").click(); wait_band(pg)
+        check(f"{site}: 重ね表示の後の呼び出しも動く", pg.evaluate("BAND.mode==='all' && Math.round(BAND.areas.usable)") == recalled and not app.dialogs)
+    check(f"{site}: コンソールエラー0（標高タイルの404の通知を除く）", not app.errors, app.errors[:3])
+
+
 PARTS = {"open": part_open, "sections": part_sections, "band": part_band, "lines": part_lines, "adjusted": part_adjusted,
-         "labels": part_labels, "chart": part_chart, "flat": part_flat, "share": part_share, "switch": part_switch, "overlay": part_overlay, "save": part_save}
-PLAN = ([("open", None, None), ("sections", None, None), ("adjusted", None, None), ("share", None, None), ("switch", None, None),
-         ("overlay", None, None), ("save", None, None), ("chart", None, None), ("labels", None, "1280x900"), ("labels", None, "960x720")]
+         "labels": part_labels, "chart": part_chart, "flat": part_flat, "share": part_share, "match": part_match, "switch": part_switch, "overlay": part_overlay, "save": part_save, "oldsave": part_oldsave}
+PLAN = ([("open", None, None), ("sections", None, None), ("adjusted", None, None), ("share", None, None), ("match", None, None), ("switch", None, None),
+         ("overlay", None, None), ("save", None, None), ("chart", None, None), ("labels", None, "1280x900"), ("labels", None, "960x720"),
+         ("oldsave", "negura", None), ("oldsave", "hirai", None)]
         + [(p, s, None) for p in ("band", "lines", "flat") for s in SITES])
 
 

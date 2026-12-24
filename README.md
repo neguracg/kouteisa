@@ -8,6 +8,7 @@
 ## 構成と試験
 
 - `js/dem.js`（標高タイル）・`js/cliff-core.js`（断面の崖の検出）・`js/cliff-band-calc.js`（2H影響帯の計算）・`js/cliff-band.js`（帯の画面）を `index.html` が読み込む。
+- **js を変えたら `index.html` の `?v=` もその中身の印に変える**（古い js と新しい画面が混ざらないように。`check_negura_cliff.py --part open` が確かめて、合う値を表示する）。
 - 崖の検出の試験: `node --test`
 - 標高タイルと標高APIの同値確認: `python tools/check_dem.py`
 - 崖判定・帯・物件の受入検査（実アプリ・ヘッドレスChrome）: `python tools/check_negura_cliff.py`（全部を並列。観点は `--part`、物件は `--site`）

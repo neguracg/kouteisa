@@ -42,6 +42,12 @@ function roundedParts(a){
   return {...out, land:total, need:total-out.usable};
 }
 const neighborName=()=>'隣接筆'+deTerrainPolys().map(d=>d.key).join('・');
+// 帯を計算する時の条件（敷地の位置・判定の設定・隣接筆の調整）。共有と保存はこれを使う（後で入力欄を触っても、見ている帯と違う条件を渡さない）
+function bandConditions(){
+  const c={s:[siteAdj.lat,siteAdj.lon,siteAdj.rot,siteAdj.scale], p:bandParamValues()};
+  if(SITE.subAreaSets && SITE.subAreaSets.DE) c.de=JSON.parse(JSON.stringify(deRegionAdj));
+  return c;
+}
 
 /* 帯を計算して描く。mode='all'（全方位）|'line'（基準線・測線の向きだけ）。成功で true */
 async function generateBand(mode='all', dir=null, {save=true}={}){
@@ -51,6 +57,7 @@ async function generateBand(mode='all', dir=null, {save=true}={}){
     if(!dir){ alert('向きが決まっていません。基準線を指定するか、地図を2回クリックして崖を横断する向きに測線を置いてください。'); return false; }
   }
   clearBand();
+  const cond=bandConditions();
   const seq=bandSeq, cancelled=()=>seq!==bandSeq;
   showLoading('がけ条例 該当範囲を計算中…');
   // 向きごとに画面へ制御を返して、進み具合を出す
@@ -65,7 +72,7 @@ async function generateBand(mode='all', dir=null, {save=true}={}){
   }catch(e){ console.error(e); alert('2H影響帯の計算に失敗しました。\n'+e.message); return false; }
   finally{ hideLoading(); }
   if(!res || cancelled()) return false;
-  BAND={...res, label:mode==='all'?'全方位':dir.label, allAreas:all?all.areas:null};
+  BAND={...res, cond, label:mode==='all'?'全方位':dir.label, allAreas:all?all.areas:null};
   BAND_DONE=true;
   drawMeasure();
   drawBand();
@@ -144,6 +151,8 @@ function bandLabelHTML(){
   const row=(name,p)=>`${name} ${p.land}㎡: <span class="g">使用可 ${p.usable}</span>／<span class="r">要対策 ${p.need}</span>`;
   return top+row('敷地',s)+'<br>'+row(neighborName(),roundedParts(BAND.areas.neighbor));
 }
+// 崖高を小さく見積もると2Hが狭く＝使える面積が広く出る側の誤りになるので、黙らずに出す
+const bandShortWarning=()=>`⚠ 30度を超える斜面が調べた範囲（土地の外100m）の端まで続く所があります（${BAND.shortCount}件）。崖高を小さく見積もり、使用可が広く出ているおそれがあります。`;
 function bandResultHTML(){
   const {site,neighbor}=BAND.areas, name=neighbor?neighborName():'';
   const s=roundedParts(site), n=neighbor&&roundedParts(neighbor);
@@ -158,8 +167,7 @@ function bandResultHTML(){
   }
   const none=BAND.count===0 ? '<b>土地に2H範囲が掛かる崖はありません</b><br>' : '';
   const nextLand=n ? `<b style="color:#c9a3ff">${name} 約${n.land}㎡</b>（別地・敷地面積には含まれない）<br>`+rows(n) : '';
-  // 崖高を小さく見積もると2Hが狭く＝使える面積が広く出る側の誤りになるので、黙らずに出す
-  const cut=BAND.shortCount ? `<b style="color:var(--warn)">⚠ 30度を超える斜面が調べた範囲（土地の外100m）の端まで続く所があります（${BAND.shortCount}件）。崖高を小さく見積もり、使用可が広く出ているおそれがあります。</b><br>` : '';
+  const cut=BAND.shortCount ? `<b style="color:var(--warn)">${bandShortWarning()}</b><br>` : '';
   return head+only+none+rows(s)+nextLand+cut+`<span class="src">緑=使用可／赤=崖の下になる場所／シアン=崖の上になる場所／紫=両方。オレンジの線=崖下端。灰色の線をクリック（←→キーで切替）すると断面図。${BAND_LIMIT_NOTE}正式判断は実測断面図・設計者・行政協議。</span>`;
 }
 function showBandResult(note){
@@ -243,15 +251,19 @@ function fitToBand(){
   if(pts.length>1) map.fitBounds(pts,{padding:[40,40], maxZoom:19, animate:false});
 }
 
-/* ====== 共有URL（v2）。座標列は焼き込まず条件だけを持ち、開いた側で同じ計算をする ====== */
+/* ====== 共有URL（v2）。座標列は焼き込まず条件だけを持ち、開いた側で同じ計算をする ======
+   res=[敷地の使用可㎡, 要対策㎡, 日付YYYYMMDD]は送った時の結果。判定や標高データが後で変わったら受け手が気づけるように照合する */
+function sharedResult(){
+  const s=roundedParts(BAND.areas.site), d=new Date();
+  return [s.usable, s.need, d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate()];
+}
 function shareURL(){
-  const adj=[siteAdj.lat,siteAdj.lon,siteAdj.rot,siteAdj.scale];
-  const st={v:2, site:CURRENT_SITE, s:adj, p:bandParamValues()};
+  const st={v:2, site:CURRENT_SITE, ...(BAND ? BAND.cond : bandConditions())};
   let done;
   if(BAND){
     st.m=BAND.mode;
     if(BAND.mode==='line') st.r=BAND.bearing;
-    if(SITE.subAreaSets && SITE.subAreaSets.DE) st.de=deRegionAdj;
+    st.res=sharedResult();
     const src=SAMPLES===bandSamples && bandSamples && BAND.lines[bandLineNo].src;
     if(src){ const p=BandCalc.toLL(BAND.frame,src.fe,src.fn); st.sec=[p.lat,p.lon]; }
     done='共有URLをコピーしました。受け取った人が開くと、同じ条件で計算し直して2H影響帯を表示します（数秒）。';
@@ -267,6 +279,24 @@ function shareURL(){
     r.innerHTML=`<b>${done}</b><br><span class="src" style="word-break:break-all">${url}</span><br>`+r.innerHTML;
   }).catch(()=>prompt('共有URL（コピーしてください）',url));
 }
+/* 受け手に伝える事は閲覧モードの案内に足す（結果欄のある枠は閲覧モードでは隠れる）。同じ物を結果欄の先頭にも置く。
+   URLの値は他人が書き換えられるので、数字でなければ使わず、文字として入れる */
+function showSharedNotices(st, note){
+  const box=document.createElement('div');
+  const add=(text,css)=>{ const p=document.createElement('div'); p.textContent=text; p.style.cssText=css; box.append(p); };
+  const strong='color:var(--warn);font-weight:700;margin-top:6px';
+  if(note) add(note,'font-weight:700;margin-top:6px');
+  if(Array.isArray(st.res) && st.res.length===3 && st.res.every(Number.isFinite)){
+    const [usable,need,day]=st.res, now=roundedParts(BAND.areas.site), limit=now.land*0.01;
+    const date=`${Math.floor(day/10000)}/${Math.floor(day/100)%100}/${day%100}`;
+    if(Math.abs(now.usable-usable)>limit || Math.abs(now.need-need)>limit)
+      add(`⚠ 送信時（${date}）は使用可${usable}㎡、今の計算では${now.usable}㎡（要対策は${need}㎡→${now.need}㎡）。送った人に確認してください。`, strong);
+    else add('送信時と同じ結果','font-size:11px;opacity:.75;margin-top:4px');
+  }
+  if(BAND.shortCount) add(bandShortWarning(), strong);
+  document.getElementById('viewBanner').append(box);
+  document.getElementById('bandResult').prepend(box.cloneNode(true));
+}
 /* 共有URLの帯を開く。旧版のURL（帯の座標列 L/L2 を持つ）は、最初の1本の向きを使って現在の判定で計算し直す */
 async function openSharedBand(st){
   let mode=st.m||'all', dir=null, note='';
@@ -280,7 +310,7 @@ async function openSharedBand(st){
     note='旧版のURLのため現在の判定で計算し直して表示しています。';
   }else if(mode==='line') dir={bearing:+st.r, label:`向き指定（方位${Math.round(st.r)}°）`};
   if(!await generateBand(mode,dir)) return;
-  if(note) showBandResult(note);
+  showSharedNotices(st, note);
   fitToBand();
   const i=bandLineNear(st.sec && {lat:st.sec[0], lon:st.sec[1]});
   if(i>=0) showStripSection(i);
@@ -289,7 +319,7 @@ async function openSharedBand(st){
 /* ====== 自動保存・呼び出し（物件ごとに最新の1個。条件だけを持ち、呼び出しは今の敷地の位置で計算し直す） ====== */
 const bandAutoKey=()=>'kouteisa_bandauto_'+CURRENT_SITE;
 function saveBandAuto(){
-  lsSet(bandAutoKey(), JSON.stringify({v:2, m:BAND.mode, r:BAND.bearing, label:BAND.label, p:bandParamValues(),
+  lsSet(bandAutoKey(), JSON.stringify({v:2, m:BAND.mode, r:BAND.bearing, label:BAND.label, p:BAND.cond.p,
     savedAt:new Date().toISOString(), areas:BAND.areas}));
 }
 /* 保存した条件で計算し直す（がけタブのボタン／平坦度タブの「2H影響ラインを重ねる」）。成功で true */
